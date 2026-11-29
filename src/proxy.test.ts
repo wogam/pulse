@@ -31,8 +31,9 @@ describe("proxy", () => {
     for (const p of ["/native/open", "/native/done"]) expect(go(p), p).toBe("pass");
     const sheet = `${SESSION}; pulse-native=1`;
     expect(go("/", sheet)).toBe("/native/done");
-    const res = proxy(new NextRequest("http://127.0.0.1:3000/settings?oauth=connected", { headers: { cookie: sheet } }))!;
-    expect(res.headers.get("location")).toBe("/native/done?oauth=connected"); // relative: the sheet stays on its host
+    const res = proxy(new NextRequest("http://pulse:3000/settings?oauth=connected", { headers: { cookie: sheet } }))!;
+    // Absolute and on the request's own host: Next refuses a relative Location from the proxy.
+    expect(res.headers.get("location")).toBe("http://pulse:3000/native/done?oauth=connected");
     for (const p of ["/settings", "/onboarding", "/signup", "/strain/2026-10-01"]) expect(go(p, sheet), p).toBe("pass");
     expect(go("/", "pulse-native=1")).toBe("/login"); // no session: the sign-in gate as usual
   });

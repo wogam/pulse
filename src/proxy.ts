@@ -18,10 +18,10 @@ export function proxy(req: NextRequest) {
   if (open) return;
   if (getSessionCookie(req)) {
     // The native app's web sheet: its flow ends back in the app, not on the web's Home or Settings (src/server/native.ts).
-    // A relative Location, like /logout's: an absolute one built from req.url can name another host than the sheet is
-    // on (the container's address behind a tunnel, or "localhost" for 127.0.0.1), and the sheet's cookies stay behind.
+    // Absolute, like the /login redirect: Next refuses a relative Location from the proxy (a 500 in production). Next
+    // also writes 127.0.0.1 as localhost there, so a local sheet keeps its cookies only on http://localhost.
     const end = req.cookies.has(NATIVE_COOKIE) && nativeEnd(path, req.nextUrl.searchParams);
-    return end ? new NextResponse(null, { status: 307, headers: { Location: end } }) : undefined;
+    return end ? NextResponse.redirect(new URL(end, req.url)) : undefined;
   }
   // The native clients' JSON API gets a JSON 401 it can act on, not a redirect to the sign-in page's HTML.
   if (path.startsWith("/api/v1/")) return NextResponse.json({ error: "signed_out" }, { status: 401, headers: { "cache-control": "no-store" } });
