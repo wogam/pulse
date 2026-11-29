@@ -64,3 +64,29 @@ export function ctxRoute<T>(query: (ctx: QueryCtx) => Promise<T>) {
 /** The `[param]` of a dynamic route, as Next hands it to the handler, decoded. */
 export type Params<K extends string> = { params: Promise<Record<K, string>> };
 export const param = async <K extends string>(ctx: Params<K>, key: K) => decodeURIComponent((await ctx.params)[key]);
+
+// ── Writes ───────────────────────────────────────────────────────────────────
+
+type Result<T> = { ok: true; data: T } | { ok: false; error: string; fields?: unknown };
+
+/**
+ * A write's result as a response: 200 with its data (`{}` when it has none), or 400 with `error` (the sentence the web
+ * form would show) and, for a form, `fields`. The coach's "not turned on" answers 403.
+ */
+export function result<T>(r: Result<T>): Response {
+  if (r.ok) return json(r.data ?? {});
+  const status = r.error === "Coach isn’t turned on for your account." ? 403 : 400;
+  return Response.json({ error: r.error, ...("fields" in r && r.fields ? { fields: r.fields } : {}) }, { status, headers: NO_STORE });
+}
+
+/** The request's JSON body, or undefined when it has none or it isn't JSON (the write's own validation answers). */
+export const body = (req: Request): Promise<unknown> => req.json().catch(() => undefined);
+
+/** A write handler: the session, then `run` with the user's id, the JSON body and the context, its result as JSON. */
+export function writeRoute<T, P = unknown>(run: (userId: number, body: unknown, s: Session & { params: P }) => Promise<Result<T>>) {
+  return async function handler(req: NextRequest, route?: { params: Promise<P> }) {
+    const s = await session(req);
+    if (s instanceof Response) return s;
+    return result(await run(s.user.userId, await body(req), { ...s, params: (await route?.params) as P }));
+  };
+}

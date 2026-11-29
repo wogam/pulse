@@ -1,97 +1,38 @@
 "use server";
 // The coach's Server Actions: consent, the user's provider and key (tested before it is saved), and deleting chats.
-// Each checks the session and coach access itself.
-import { generateText } from "ai";
-import { revalidatePath } from "next/cache";
+// Each checks the session, then runs the user-scoped write in ../writes/coach.ts (which the native API shares).
 import { z } from "zod";
 import { currentUser, SIGNED_OUT } from "../auth";
-import { MAX_NOTES } from "../coach/instructions";
-import { providerOf } from "../coach/providers";
-import { coachAccess, deleteAllChats, deleteChat, groupChats, listChats, modelFor, removeProvider, saveProvider, setConsent, setPreferences, type ChatCursor, type ChatGroup } from "../coach/store";
+import { groupChats, listChats, type ChatCursor, type ChatGroup } from "../coach/store";
 import { ctxOf } from "../queries/common";
-import { getConfig } from "../config";
 import { getDb } from "../db";
+import { deleteAllChatsFor, deleteChatFor, removeProviderFor, saveProviderFor, setConsentFor, setPreferencesFor, type Preferences, type Provider } from "../writes/coach";
 import type { ActionResult } from "./journal";
 
-const NO_ACCESS = { ok: false as const, error: "Coach isn’t turned on for your account." };
-const DONE = { ok: true as const, data: undefined };
-
-async function member(): Promise<number | ActionResult<never>> {
+export async function setConsentAction(on: boolean): Promise<ActionResult> {
   const me = await currentUser();
   if (!me) return SIGNED_OUT;
-  if (!(await coachAccess(getDb(), me.userId))) return NO_ACCESS;
-  return me.userId;
+  return setConsentFor(me.userId, on);
 }
-
-export async function setConsentAction(on: boolean): Promise<ActionResult> {
-  const me = await member();
-  if (typeof me !== "number") return me;
-  await setConsent(getDb(), me, on === true);
-  revalidatePath("/coach");
-  revalidatePath("/settings");
-  return DONE;
-}
-
-const Provider = z.object({
-  provider: z.string().max(32),
-  model: z.string().trim().min(1, "Enter a model.").max(120).regex(/^[\w.:/@-]+$/, "That model id has characters no provider uses."),
-  apiKey: z.string().trim().min(8, "That key looks too short.").max(500).nullable(),
-});
 
 /** Saves the provider and key after one tiny test request works, so a bad key is never stored. */
 export async function saveProviderAction(input: z.input<typeof Provider>): Promise<ActionResult> {
-  const me = await member();
-  if (typeof me !== "number") return me;
-  const r = Provider.safeParse(input);
-  if (!r.success) return { ok: false, error: r.error.issues[0].message };
-  const { provider, model } = r.data;
-  const cfg = getConfig();
-  const keyless = (provider === "local" && !!cfg.coachLocal) || (provider === "mock" && cfg.coachMock);
-  if (!keyless && !providerOf(provider)) return { ok: false, error: "Pick a provider." };
-  const apiKey = keyless ? null : r.data.apiKey;
-  if (!keyless && !apiKey) return { ok: false, error: "Paste your API key." };
-  if (apiKey && !cfg.authSecret) return { ok: false, error: "This server has no BETTER_AUTH_SECRET, so it can’t store keys safely. Ask whoever runs it." };
-  const usedModel = provider === "local" ? cfg.coachLocal!.model : model;
-  const m = modelFor(provider, usedModel, apiKey);
-  if (!m) return { ok: false, error: "Pick a provider." };
-  try {
-    await generateText({ model: m, prompt: "Reply with OK.", maxOutputTokens: 5, maxRetries: 0, abortSignal: AbortSignal.timeout(20_000) });
-  } catch (e) {
-    console.warn(`[coach] key test failed for ${provider}: ${e instanceof Error ? e.name : "error"}`);
-    return { ok: false, error: "That didn’t work: check the key and the model id, and that your account has credit." };
-  }
-  await saveProvider(getDb(), me, provider, usedModel, apiKey);
-  revalidatePath("/coach");
-  revalidatePath("/settings");
-  return DONE;
+  const me = await currentUser();
+  if (!me) return SIGNED_OUT;
+  return saveProviderFor(me.userId, input);
 }
 
 export async function removeProviderAction(): Promise<ActionResult> {
   const me = await currentUser();
   if (!me) return SIGNED_OUT;
-  await removeProvider(getDb(), me.userId);
-  revalidatePath("/settings");
-  return DONE;
+  return removeProviderFor(me.userId);
 }
-
-const Preferences = z.object({
-  instructions: z.string().max(MAX_NOTES, `Keep it under ${MAX_NOTES} characters.`).nullable().optional(),
-  briefMinute: z.number().int().min(0).max(1439).nullable().optional(),
-});
 
 /** The user's own notes for the coach and the morning-brief time; only the fields sent change. */
 export async function setPreferencesAction(input: z.input<typeof Preferences>): Promise<ActionResult> {
-  const me = await member();
-  if (typeof me !== "number") return me;
-  const r = Preferences.safeParse(input);
-  if (!r.success) return { ok: false, error: r.error.issues[0].message };
-  const { instructions, briefMinute } = r.data;
-  await setPreferences(getDb(), me, {
-    ...(instructions !== undefined && { instructions: instructions?.trim() || null }),
-    ...(briefMinute !== undefined && { briefMinute }),
-  });
-  revalidatePath("/settings");
-  return DONE;
+  const me = await currentUser();
+  if (!me) return SIGNED_OUT;
+  return setPreferencesFor(me.userId, input);
 }
 
 const Cursor = z.object({ updatedAt: z.number().int().nonnegative(), id: z.string().max(64) });
@@ -112,15 +53,11 @@ export async function moreChatsAction(cursor: z.input<typeof Cursor>): Promise<A
 export async function deleteChatAction(id: string): Promise<ActionResult> {
   const me = await currentUser();
   if (!me) return SIGNED_OUT;
-  await deleteChat(getDb(), me.userId, String(id));
-  revalidatePath("/coach");
-  return DONE;
+  return deleteChatFor(me.userId, id);
 }
 
 export async function deleteAllChatsAction(): Promise<ActionResult> {
   const me = await currentUser();
   if (!me) return SIGNED_OUT;
-  await deleteAllChats(getDb(), me.userId);
-  revalidatePath("/coach");
-  return DONE;
+  return deleteAllChatsFor(me.userId);
 }

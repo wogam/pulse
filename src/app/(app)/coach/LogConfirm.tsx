@@ -1,7 +1,8 @@
 "use client"
 
 import { Check, X } from "lucide-react"
-import { describeEntry, RECONNECT, type LogToolName, type LogType } from "@/lib/log"
+import { logPreview } from "@/lib/coachLog"
+import { RECONNECT, type LogToolName } from "@/lib/log"
 import { cn } from "@/lib/utils"
 import type { LogOutput } from "@/server/coach/logTools"
 import { Button } from "@/components/ui/button"
@@ -9,24 +10,7 @@ import { CARD_MATERIAL } from "@/components/ui/card"
 
 type Input = Record<string, unknown> & { at?: string }
 
-const ENTRY: Record<LogToolName, (i: Input) => [LogType, unknown]> = {
-  log_water: (i) => ["hydration-log", { ml: i.ml }],
-  log_food: (i) => ["nutrition-log", { name: i.name || null, meal: i.meal, kcal: i.kcal, protein: i.protein ?? null, carbs: i.carbs ?? null, fat: i.fat ?? null }],
-  log_weight: (i) => ["weight", { kg: i.kg }],
-  log_mood: (i) => ["moods", { moods: i.moods ?? [], valence: i.valence ?? null }],
-  log_symptoms: (i) => ["symptoms", { symptoms: i.symptoms ?? [] }],
-  log_period: (i) => ["menstrual-period", { start: i.start, end: i.end, flow: i.flow ?? null }],
-  log_ovulation: (i) => ["ovulation-test", { result: i.result }],
-}
-
-/** The entry as the log list would show it, plus when. */
-export function logPreview(name: LogToolName, input: Input): { title: string; detail: string; when: string } {
-  const [type, data] = ENTRY[name](input)
-  const d = describeEntry(type, data)
-  const fat = name === "log_weight" && typeof input.fatPct === "number" ? `, ${input.fatPct}% body fat` : ""
-  const when = name === "log_period" ? `${input.start} to ${input.end}` : input.at ? input.at.replace("T", " at ") : "Now"
-  return { title: d.title, detail: d.detail + fat, when }
-}
+export { logPreview }
 
 export type LogPart = {
   state: string
