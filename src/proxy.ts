@@ -14,7 +14,10 @@ export function proxy(req: NextRequest) {
   const open = PUBLIC.some((p) => path === p || path.startsWith(`${p}/`));
   // A signed-in visitor on /login or /signup is sent home by the page itself, after a real session check: doing it
   // here on the cookie alone would loop an expired cookie between "/" and /login.
-  if (!open && !getSessionCookie(req)) return NextResponse.redirect(new URL("/login", req.url));
+  if (open || getSessionCookie(req)) return;
+  // The native clients' JSON API gets a JSON 401 it can act on, not a redirect to the sign-in page's HTML.
+  if (path.startsWith("/api/v1/")) return NextResponse.json({ error: "signed_out" }, { status: 401, headers: { "cache-control": "no-store" } });
+  return NextResponse.redirect(new URL("/login", req.url));
 }
 
 export const config = {

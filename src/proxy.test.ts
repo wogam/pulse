@@ -15,6 +15,14 @@ describe("proxy", () => {
     expect(go("/loginx")).toBe("/login");
   });
 
+  it("signed out: the JSON API gets a JSON 401 instead of a redirect; with a cookie it passes", async () => {
+    const res = proxy(new NextRequest("http://pulse:3000/api/v1/home?d=2026-10-01"))!;
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ error: "signed_out" });
+    for (const p of ["/api/v1/me", "/api/v1/home", "/api/v1/trends"]) expect(go(p, SESSION), p).toBe("pass");
+    expect(new RegExp(`^${config.matcher[0]}$`).test("/api/v1/home")).toBe(true); // still gated
+  });
+
   it("with a session cookie (plain or __Secure-) everything passes; the pages check the session themselves", () => {
     for (const c of [SESSION, `__Secure-${SESSION}`]) for (const p of ["/", "/settings", "/login", "/signup"]) expect(go(p, c), p).toBe("pass");
   });
