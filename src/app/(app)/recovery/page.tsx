@@ -7,7 +7,7 @@ import { WeeklyTrends } from "@/components/metrics/WeeklyTrends"
 import { DetailShell } from "@/components/shells/DetailShell"
 import { Card } from "@/components/ui/card"
 import { getRecovery } from "@/server/queries/recovery"
-import { getWeeklyTrends, type TrendViewKey } from "@/server/queries/trendView"
+import { getWeeklyTrends, WEEKLY_TRENDS } from "@/server/queries/trendView"
 import { pageDay, type SearchParams } from "../_lib/day"
 import { RECOVERY_INFO } from "../_lib/info"
 import { statProps, TodayVsLegend } from "../_lib/view"
@@ -15,7 +15,7 @@ import { statProps, TodayVsLegend } from "../_lib/view"
 export const metadata = { title: "Recovery", description: "Your Recovery and what shaped it: HRV, resting heart rate, breathing and sleep against the last 30 days." }
 
 /** Weekly Trends: Recovery and HRV as captured (recovery-weekly-trends-*), then the other contributors in row order. */
-const WEEKLY: readonly TrendViewKey[] = ["recovery", "hrv", "rhr", "resp", "sleep"]
+const WEEKLY = WEEKLY_TRENDS.recovery
 
 /** Recovery `/recovery?d=` (spec §7.2, §11 R34): the ring, today's inputs against the last 30 days, behaviours, trends. */
 export default async function RecoveryPage({ searchParams }: PageProps<"/recovery">) {

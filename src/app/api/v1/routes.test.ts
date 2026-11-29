@@ -2,12 +2,12 @@
 // 401 without a session, 200 with one, a bad `?d=` falls back to today, and every view model survives JSON as is.
 import fs from "node:fs";
 import { hashPassword } from "better-auth/crypto";
-import { eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { getAuth } from "@/server/auth";
 import type { Db } from "@/server/db";
-import { account, profile, user } from "@/server/db/schema";
+import { account, exercises, profile, sleepSessions, user } from "@/server/db/schema";
 import { DEMO_EMAIL, DEMO_PASSWORD } from "@/server/demo";
 import { NOW, PROFILE, seeded, USER } from "@/server/testing";
 import { GET as home } from "./home/route";
@@ -17,6 +17,22 @@ import { GET as recovery } from "./recovery/route";
 import { GET as sleep } from "./sleep/route";
 import { GET as strain } from "./strain/route";
 import { GET as trends } from "./trends/route";
+import { GET as activities } from "./activities/route";
+import { GET as activity } from "./activity/[id]/route";
+import { GET as health } from "./health/route";
+import { GET as fitness } from "./health/fitness/route";
+import { GET as healthspan } from "./health/healthspan/route";
+import { GET as heartRate } from "./health/heart-rate/route";
+import { GET as monitor } from "./health/monitor/route";
+import { GET as stress } from "./health/stress/route";
+import { GET as journalInsights } from "./journal/insights/route";
+import { GET as journalLog } from "./journal/log/route";
+import { GET as metric } from "./metric/[key]/route";
+import { GET as nap } from "./nap/[id]/route";
+import { GET as reports } from "./reports/route";
+import { GET as report } from "./reports/[period]/route";
+import { GET as trend } from "./trend/[key]/route";
+import { GET as weekly } from "./weekly/[screen]/route";
 
 const h = vi.hoisted(() => ({ requestSync: vi.fn() }));
 vi.mock("@/server/worker", () => ({ requestSync: h.requestSync }));
@@ -152,5 +168,143 @@ describe("/api/v1", () => {
     const res = await home(req("/api/v1/home"));
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({ error: "profile_missing" });
+  });
+});
+
+/** A dynamic route's context, as Next hands it over. */
+const at = <K extends string>(k: K, v: string) => ({ params: Promise.resolve({ [k]: v } as Record<K, string>) });
+
+describe("/api/v1 detail screens", () => {
+  /** A seeded workout and nap (not the main sleep), newest first. */
+  async function ids() {
+    const [e] = await db.select({ id: exercises.id }).from(exercises).where(eq(exercises.userId, USER)).orderBy(desc(exercises.startTs)).limit(1);
+    const [n] = await db
+      .select({ id: sleepSessions.id })
+      .from(sleepSessions)
+      .where(and(eq(sleepSessions.userId, USER), eq(sleepSessions.isMain, false)))
+      .orderBy(desc(sleepSessions.startTs))
+      .limit(1);
+    return { activityId: e?.id, napId: n?.id };
+  }
+
+  /** Every new route with a request that should succeed; the name is the dump's file name. */
+  async function calls() {
+    const { activityId, napId } = await ids();
+    expect(activityId).toBeTruthy();
+    const out: [string, () => Promise<Response>][] = [
+      ["health", () => health(req("/api/v1/health"))],
+      ["health-fitness", () => fitness(req("/api/v1/health/fitness"))],
+      ["health-healthspan", () => healthspan(req("/api/v1/health/healthspan?d=2026-09-30"))],
+      ["health-heart-rate", () => heartRate(req("/api/v1/health/heart-rate?d=2026-09-30"))],
+      ["health-monitor", () => monitor(req("/api/v1/health/monitor?d=2026-09-30"))],
+      ["health-stress", () => stress(req("/api/v1/health/stress?d=2026-09-30"))],
+      ["journal-insights", () => journalInsights(req("/api/v1/journal/insights"))],
+      ["journal-log", () => journalLog(req("/api/v1/journal/log?d=2026-09-30"))],
+      ["activities", () => activities(req("/api/v1/activities"))],
+      ["activity", () => activity(req(`/api/v1/activity/${activityId}`), at("id", String(activityId)))],
+      ["reports", () => reports(req("/api/v1/reports"))],
+      ["trend-recovery", () => trend(req("/api/v1/trend/recovery?r=m"), at("key", "recovery"))],
+      ["trend-zones13", () => trend(req("/api/v1/trend/zones13?r=6m"), at("key", "zones13"))],
+      ["weekly-recovery", () => weekly(req("/api/v1/weekly/recovery"), at("screen", "recovery"))],
+      ["weekly-sleep", () => weekly(req("/api/v1/weekly/sleep"), at("screen", "sleep"))],
+      ["weekly-strain", () => weekly(req("/api/v1/weekly/strain"), at("screen", "strain"))],
+      ["metric-steps", () => metric(req("/api/v1/metric/steps"), at("key", "steps"))],
+      ["metric-hrv", () => metric(req("/api/v1/metric/hrv"), at("key", "hrv"))],
+      ["metric-calories", () => metric(req("/api/v1/metric/calories"), at("key", "calories"))],
+      ["metric-weight", () => metric(req("/api/v1/metric/weight"), at("key", "weight"))],
+    ];
+    if (napId) out.push(["nap", () => nap(req(`/api/v1/nap/${napId}`), at("id", String(napId)))]);
+    return out;
+  }
+
+  it("is a JSON 401 without a session", async () => {
+    const anon = (path: string) => req(path, false);
+    const results = [
+      await health(anon("/api/v1/health")),
+      await fitness(anon("/api/v1/health/fitness")),
+      await healthspan(anon("/api/v1/health/healthspan")),
+      await heartRate(anon("/api/v1/health/heart-rate")),
+      await monitor(anon("/api/v1/health/monitor")),
+      await stress(anon("/api/v1/health/stress")),
+      await journalInsights(anon("/api/v1/journal/insights")),
+      await journalLog(anon("/api/v1/journal/log")),
+      await activities(anon("/api/v1/activities")),
+      await activity(anon("/api/v1/activity/x"), at("id", "x")),
+      await nap(anon("/api/v1/nap/x"), at("id", "x")),
+      await metric(anon("/api/v1/metric/steps"), at("key", "steps")),
+      await trend(anon("/api/v1/trend/recovery"), at("key", "recovery")),
+      await weekly(anon("/api/v1/weekly/sleep"), at("screen", "sleep")),
+      await reports(anon("/api/v1/reports")),
+      await report(anon("/api/v1/reports/2026-09"), at("period", "2026-09")),
+    ];
+    for (const res of results) {
+      expect(res.status).toBe(401);
+      expect(await res.json()).toEqual({ error: "signed_out" });
+    }
+  });
+
+  it("every route is a 200 whose JSON is its view model unchanged", async () => {
+    const dump = process.env.PULSE_API_DUMP;
+    if (dump) fs.mkdirSync(dump, { recursive: true });
+    for (const [name, call] of await calls()) {
+      const res = await call();
+      expect(res.status, name).toBe(200);
+      expect(res.headers.get("cache-control"), name).toBe("no-store");
+      const body = await res.json();
+      expect(nonJson(body), name).toEqual([]);
+      if (dump) fs.writeFileSync(`${dump}/${name}.json`, JSON.stringify(body, null, 2));
+    }
+    // The newest report of each kind, to see a report's whole shape.
+    const archive = await (await reports(req("/api/v1/reports"))).json();
+    for (const kind of ["weeks", "months"] as const) {
+      const period = archive[kind][0]?.period;
+      expect(period, kind).toBeTruthy();
+      const res = await report(req(`/api/v1/reports/${period}`), at("period", period));
+      expect(res.status, period).toBe(200);
+      const body = await res.json();
+      expect(body.period).toBe(period);
+      if (dump) fs.writeFileSync(`${dump}/report-${kind}.json`, JSON.stringify(body, null, 2));
+    }
+  });
+
+  it("404s an unknown key, id, screen or period", async () => {
+    const results = [
+      await trend(req("/api/v1/trend/nope"), at("key", "nope")),
+      await trend(req("/api/v1/trend/__proto__"), at("key", "__proto__")),
+      await metric(req("/api/v1/metric/nope"), at("key", "nope")),
+      await activity(req("/api/v1/activity/nope"), at("id", "nope")),
+      await nap(req("/api/v1/nap/nope"), at("id", "nope")),
+      await weekly(req("/api/v1/weekly/home"), at("screen", "home")),
+      await weekly(req("/api/v1/weekly/toString"), at("screen", "toString")),
+      await report(req("/api/v1/reports/garbage"), at("period", "garbage")),
+    ];
+    for (const res of results) {
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ error: "not_found" });
+    }
+    // A well-formed period with no report points at the latest one.
+    const none = await report(req("/api/v1/reports/2020-01"), at("period", "2020-01"));
+    expect(none.status).toBe(404);
+    const body = await none.json();
+    expect(body.error).toBe("no_data");
+    expect(body.latest?.period).toMatch(/^\d{4}-\d{2}$/);
+  });
+
+  it("reads its parameters as the pages do", async () => {
+    const recovery = await (await trend(req("/api/v1/trend/recovery?r=w&p=1"), at("key", "recovery"))).json();
+    expect([recovery.key, recovery.range, recovery.offset]).toEqual(["recovery", "w", 1]);
+    const fallback = await (await trend(req("/api/v1/trend/recovery?r=bad&p=-3"), at("key", "recovery"))).json();
+    expect([fallback.range, fallback.offset]).toEqual(["m", 0]);
+
+    const sleep = await (await weekly(req(`/api/v1/weekly/sleep?d=${TODAY}`), at("screen", "sleep"))).json();
+    expect(sleep.map((t: { key: string; range: string }) => t.key)).toEqual(["sleep", "hours", "hours_need", "restorative", "consistency", "time_in_bed", "efficiency"].filter((k) => sleep.some((t: { key: string }) => t.key === k)));
+    expect(sleep.every((t: { range: string; to: string }) => t.range === "w" && t.to === TODAY)).toBe(true);
+
+    expect((await (await journalInsights(req("/api/v1/journal/insights?m=hrv"))).json()).metric).toBe("hrv");
+    expect((await (await journalInsights(req("/api/v1/journal/insights?m=junk"))).json()).metric).toBe("recovery");
+
+    expect((await (await journalLog(req("/api/v1/journal/log?d=2026-09-20"))).json()).day).toBe("2026-09-20");
+    expect((await (await metric(req("/api/v1/metric/steps?d=2026-09-20"), at("key", "steps"))).json()).day).toBe("2026-09-20");
+    expect((await (await activities(req("/api/v1/activities?days=60"))).json()).days).toBeGreaterThanOrEqual(60);
   });
 });

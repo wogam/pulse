@@ -291,7 +291,7 @@ export const TREND_VIEW = {
 } as const satisfies Record<string, Def>;
 
 export type TrendViewKey = keyof typeof TREND_VIEW;
-export const isTrendViewKey = (k: string): k is TrendViewKey => k in TREND_VIEW && !flagOff(k as TrendViewKey);
+export const isTrendViewKey = (k: string): k is TrendViewKey => Object.hasOwn(TREND_VIEW, k) && !flagOff(k as TrendViewKey);
 const def = (k: TrendViewKey): Def => TREND_VIEW[k];
 const flagOff = (k: TrendViewKey) => {
   const f = def(k).flag;
@@ -482,6 +482,13 @@ export async function getTrendView(key: TrendViewKey, end: string, range: TrendV
     about: m.about,
   };
 }
+
+/** Each score screen's Weekly Trends, in the order its cards run. */
+export const WEEKLY_TRENDS = {
+  recovery: ["recovery", "hrv", "rhr", "resp", "sleep"],
+  sleep: ["sleep", "hours", "hours_need", "restorative", "consistency", "time_in_bed", "efficiency"],
+  strain: ["strain", "zones13", "zones45", "steps", "calories", "strength"],
+} as const satisfies Record<string, readonly TrendViewKey[]>;
 
 /** Weekly Trends (spec §11 R32): each metric's 7 days ending on `day`, the same view model as its Trend View's W. */
 export const getWeeklyTrends = (keys: readonly TrendViewKey[], day: string, ctx: QueryCtx) =>

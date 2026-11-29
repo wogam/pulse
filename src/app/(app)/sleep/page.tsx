@@ -11,7 +11,7 @@ import { DetailShell } from "@/components/shells/DetailShell"
 import { SectionShell } from "@/components/shells/SectionShell"
 import { Card } from "@/components/ui/card"
 import { getSleep } from "@/server/queries/sleep"
-import { getWeeklyTrends, type TrendViewKey } from "@/server/queries/trendView"
+import { getWeeklyTrends, WEEKLY_TRENDS } from "@/server/queries/trendView"
 import { WeeklyTrends } from "@/components/metrics/WeeklyTrends"
 import type { SleepVM } from "@/server/queries/types"
 import { pageDay, type SearchParams } from "../_lib/day"
@@ -29,7 +29,7 @@ const STATUS_LEGEND = [
 ] as const
 
 /** Weekly Trends, in the reference app's order (sleep-weekly-trends-*). */
-const WEEKLY: readonly TrendViewKey[] = ["sleep", "hours", "hours_need", "restorative", "consistency", "time_in_bed", "efficiency"]
+const WEEKLY = WEEKLY_TRENDS.sleep
 
 export default async function SleepPage({ searchParams }: PageProps<"/sleep">) {
   const { d, today, timeZone, timeFormat, ctx } = await pageDay(searchParams as SearchParams, "/sleep")

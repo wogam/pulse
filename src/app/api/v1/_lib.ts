@@ -48,3 +48,19 @@ export function dayRoute<T>(query: (day: string, ctx: QueryCtx) => Promise<T>) {
     return json(await query(d, s.ctx));
   };
 }
+
+/** 404 for an unknown id, key or period. */
+export const notFound = () => apiError(404, "not_found");
+
+/** A GET handler for a screen with no day: the query gets the user's context only. */
+export function ctxRoute<T>(query: (ctx: QueryCtx) => Promise<T>) {
+  return async function GET(req: NextRequest) {
+    const s = await session(req);
+    if (s instanceof Response) return s;
+    return json(await query(s.ctx));
+  };
+}
+
+/** The `[param]` of a dynamic route, as Next hands it to the handler, decoded. */
+export type Params<K extends string> = { params: Promise<Record<K, string>> };
+export const param = async <K extends string>(ctx: Params<K>, key: K) => decodeURIComponent((await ctx.params)[key]);
