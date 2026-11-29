@@ -34,6 +34,9 @@ import { GET as report } from "./reports/[period]/route";
 import { GET as trend } from "./trend/[key]/route";
 import { GET as weekly } from "./weekly/[screen]/route";
 import { GET as calendar } from "./calendar/route";
+import { GET as more } from "./more/route";
+import { GET as howItWorks } from "./how-it-works/route";
+import { GET as yourData } from "./data/route";
 
 const h = vi.hoisted(() => ({ requestSync: vi.fn() }));
 vi.mock("@/server/worker", () => ({ requestSync: h.requestSync }));
@@ -88,6 +91,24 @@ describe("/api/v1", () => {
     const stale = await home(new NextRequest("http://pulse:3000/api/v1/home", { headers: { cookie: "better-auth.session_token=nope.nope" } }));
     expect(stale.status).toBe(401);
     expect(h.requestSync).not.toHaveBeenCalled();
+  });
+
+  it("/more, /how-it-works and /data: 401 signed out, their view models signed in", async () => {
+    for (const [name, GET] of Object.entries({ more, "how-it-works": howItWorks, data: yourData })) {
+      const out = await GET(req(`/api/v1/${name}`, false));
+      expect(out.status, name).toBe(401);
+      const res = await GET(req(`/api/v1/${name}`));
+      expect(res.status, name).toBe(200);
+      expect(nonJson(await res.clone().json()), name).toEqual([]);
+    }
+    const m = await (await more(req("/api/v1/more"))).json();
+    expect(m).toMatchObject({ behaviours: { shown: expect.any(Number), total: expect.any(Number) }, coach: false });
+    expect(m.version).toBeTypeOf("string");
+    const docs = await (await howItWorks(req("/api/v1/how-it-works"))).json();
+    expect(docs.scores.length).toBeGreaterThan(0);
+    expect(docs.scores[0]).toMatchObject({ slug: expect.any(String), name: expect.any(String), sections: expect.any(Array) });
+    const data = await (await yourData(req("/api/v1/data"))).json();
+    expect(data).toMatchObject({ days: expect.any(Number), answers: expect.any(Number), coach: false });
   });
 
   it("/me: the demo user and their shell status, and it nudges the worker", async () => {
