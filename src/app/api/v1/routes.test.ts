@@ -33,6 +33,7 @@ import { GET as reports } from "./reports/route";
 import { GET as report } from "./reports/[period]/route";
 import { GET as trend } from "./trend/[key]/route";
 import { GET as weekly } from "./weekly/[screen]/route";
+import { GET as calendar } from "./calendar/route";
 
 const h = vi.hoisted(() => ({ requestSync: vi.fn() }));
 vi.mock("@/server/worker", () => ({ requestSync: h.requestSync }));
@@ -161,6 +162,17 @@ describe("/api/v1", () => {
       expect(bad.status, m).toBe(400);
       expect(await bad.json()).toEqual({ error: "invalid_metric" });
     }
+  });
+
+  it("/calendar: the month's three scores per day, 400 on a bad month", async () => {
+    const res = await calendar(req("/api/v1/calendar?month=2026-09"));
+    expect(res.status).toBe(200);
+    const vm = (await res.json()) as { month: string; days: { day: string; recovery: number | null }[] };
+    expect(vm.month).toBe("2026-09");
+    expect(vm.days).toHaveLength(30);
+    expect(vm.days.some((d) => d.recovery !== null)).toBe(true);
+    for (const m of ["", "2026-13", "2026-9", "x"]) expect((await calendar(req(`/api/v1/calendar?month=${m}`))).status, m).toBe(400);
+    expect((await calendar(req("/api/v1/calendar?month=2026-09", false))).status).toBe(401);
   });
 
   it("is a 409 profile_missing before onboarding", async () => {

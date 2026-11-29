@@ -4,7 +4,7 @@ import { config, proxy } from "./proxy";
 
 const go = (path: string, cookie?: string) => {
   const res = proxy(new NextRequest(`http://pulse:3000${path}`, { headers: cookie ? { cookie } : {} }));
-  return res ? new URL(res.headers.get("location")!).pathname : "pass";
+  return res ? new URL(res.headers.get("location")!, "http://pulse:3000").pathname : "pass";
 };
 const SESSION = "better-auth.session_token=abc.def";
 
@@ -25,6 +25,16 @@ describe("proxy", () => {
 
   it("with a session cookie (plain or __Secure-) everything passes; the pages check the session themselves", () => {
     for (const c of [SESSION, `__Secure-${SESSION}`]) for (const p of ["/", "/settings", "/login", "/signup"]) expect(go(p, c), p).toBe("pass");
+  });
+
+  it("the native sheet: /native/* is open; with its cookie, Home and Settings back from Google end at /native/done", () => {
+    for (const p of ["/native/open", "/native/done"]) expect(go(p), p).toBe("pass");
+    const sheet = `${SESSION}; pulse-native=1`;
+    expect(go("/", sheet)).toBe("/native/done");
+    const res = proxy(new NextRequest("http://127.0.0.1:3000/settings?oauth=connected", { headers: { cookie: sheet } }))!;
+    expect(res.headers.get("location")).toBe("/native/done?oauth=connected"); // relative: the sheet stays on its host
+    for (const p of ["/settings", "/onboarding", "/signup", "/strain/2026-10-01"]) expect(go(p, sheet), p).toBe("pass");
+    expect(go("/", "pulse-native=1")).toBe("/login"); // no session: the sign-in gate as usual
   });
 
   it("the matcher leaves better-auth, Google's redirect, the health check, build assets and public files open", () => {
