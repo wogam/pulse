@@ -8,6 +8,7 @@ import { eq } from "drizzle-orm";
 import { decodeJwt } from "jose";
 import type { Db } from "../../db";
 import { oauthTokens } from "../../db/schema";
+import { openToken, sealToken } from "./tokenSeal";
 
 const AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -241,14 +242,14 @@ export async function exchangeCode(
     await storeTokens("token exchange", () =>
       db
         .update(oauthTokens)
-        .set({ accessToken: r.accessToken, expiresAt: t + r.expiresIn, updatedAt: t, ...who })
+        .set({ accessToken: sealToken(r.accessToken), expiresAt: t + r.expiresIn, updatedAt: t, ...who })
         .where(eq(oauthTokens.userId, userId)),
     );
     return account;
   }
   const row = {
-    accessToken: r.accessToken,
-    refreshToken: r.refreshToken,
+    accessToken: sealToken(r.accessToken),
+    refreshToken: sealToken(r.refreshToken),
     expiresAt: t + r.expiresIn,
     scope: r.scope ?? SCOPES.join(" "),
     revokedAt: null,
@@ -302,10 +303,16 @@ export async function revokeGrant(db: Db, userId: number, o: Deps = {}): Promise
   const { fetch: fetchFn = fetch } = o;
   const [row] = await db.select().from(oauthTokens).where(eq(oauthTokens.userId, userId));
   if (!row) return;
+  const token = openToken(row.refreshToken);
+  // Unreadable (sealed under a secret this device no longer has): nothing to send Google, so only forget it here.
+  if (token === null) {
+    await db.delete(oauthTokens).where(eq(oauthTokens.userId, userId));
+    return;
+  }
   const res = await fetchFn(REVOKE_URL, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ token: row.refreshToken }),
+    body: new URLSearchParams({ token }),
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });
   await res.body?.cancel();
@@ -328,14 +335,21 @@ export async function getAccessToken(db: Db, userId: number, google: Google, o: 
   if (!row) throw new GoogleError("not_connected");
   if (row.revokedAt !== null) throw new GoogleError("auth_revoked");
   const t = Math.floor(now() / 1000);
-  if (!force && row.expiresAt > t + EXPIRY_MARGIN_S) return row.accessToken;
+  const access = openToken(row.accessToken);
+  const refresh = openToken(row.refreshToken);
+  // Sealed under a secret this device no longer has (a backup restored on another phone): connect again.
+  if (refresh === null) {
+    await markRevoked(db, userId, now());
+    throw new GoogleError("auth_revoked", undefined, "token read");
+  }
+  if (!force && access !== null && row.expiresAt > t + EXPIRY_MARGIN_S) return access;
 
   const r = await tokenRequest(
     fetchFn,
     {
       client_id: google.clientId,
       client_secret: google.clientSecret,
-      refresh_token: row.refreshToken,
+      refresh_token: refresh,
       grant_type: "refresh_token",
     },
     "token refresh",
@@ -352,9 +366,9 @@ export async function getAccessToken(db: Db, userId: number, google: Google, o: 
     db
       .update(oauthTokens)
       .set({
-        accessToken: r.accessToken,
+        accessToken: sealToken(r.accessToken),
         expiresAt: t + r.expiresIn,
-        refreshToken: r.refreshToken ?? row.refreshToken,
+        refreshToken: r.refreshToken ? sealToken(r.refreshToken) : row.refreshToken,
         scope: r.scope ?? row.scope,
         updatedAt: t,
       })

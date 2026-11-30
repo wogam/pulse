@@ -8,7 +8,7 @@ import { execSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import * as esbuild from "esbuild";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -62,6 +62,7 @@ const FILE_SWAPS: Record<string, string> = {
   "server/db/index.ts": shim("db"),
   "server/config.ts": shim("config"),
   "server/push.ts": shim("push"),
+  "server/sources/google/tokenSeal.ts": shim("tokenSeal"),
 };
 
 /** Packages and Node built-ins the engine replaces. */
@@ -147,7 +148,8 @@ export async function build({ minify = true } = {}) {
   return result;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// pathToFileURL, not `file://${argv[1]}`: a checkout path with a space (or any character a URL escapes) would never match.
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   if (process.argv[2] === "--gen") {
     writeRoutes();
     writeMigrations();

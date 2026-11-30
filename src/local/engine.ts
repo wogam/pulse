@@ -6,6 +6,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { eq } from "drizzle-orm";
 import { setLocalUser } from "./shims/auth";
+import { needsSealing, sealToken } from "./shims/tokenSeal";
 import { setLocalEnv, getConfig } from "./shims/config";
 import { log, nativeFetch, post, toBase64, fromBase64 } from "./bridge";
 import { ROUTES } from "./routes.gen";
@@ -52,8 +53,6 @@ type BootOptions = {
   clientId?: string;
   /** 32+ random characters the app keeps in the Keychain: seals coach API keys at rest. */
   secret: string;
-  /** The saved database (dumpDataDir, gzipped), or null on first run. */
-  dataDir: string | null;
 };
 
 let pg: PGlite | undefined;
@@ -75,13 +74,18 @@ async function open(o: BootOptions) {
     APP_URL: ORIGIN,
   });
   getConfig(); // fails now on a bad setup, not inside the first request
-  const [pgliteWasmModule, initdbWasmModule, fsBundle] = await Promise.all([wasm("pglite.wasm"), wasm("initdb.wasm"), asset("pglite.data").then((r) => r.blob())]);
+  const [pgliteWasmModule, initdbWasmModule, fsBundle, saved] = await Promise.all([
+    wasm("pglite.wasm"),
+    wasm("initdb.wasm"),
+    asset("pglite.data").then((r) => r.blob()),
+    savedDataDir(),
+  ]);
   pg = await PGlite.create({
     parsers: PARSERS,
     pgliteWasmModule,
     initdbWasmModule,
     fsBundle,
-    ...(o.dataDir ? { loadDataDir: new Blob([fromBase64(o.dataDir) as BlobPart]) } : {}),
+    ...(saved ? { loadDataDir: saved } : {}),
   });
   db = drizzle(pg, { schema }) as unknown as Db;
   setDb(db);
@@ -91,7 +95,10 @@ async function open(o: BootOptions) {
   // The demo person exists before the first seed run lands, so the app opens on Home, not the profile form.
   if (o.mode === "demo" && !(await getProfile(db, userId))) await saveProfile(db, userId, DEMO_PROFILE);
   await ensureDefaultTags(db, userId);
-  if (o.mode === "google") await setCoachMode(db, "everyone"); // the owner brings their own key
+  if (o.mode === "google") {
+    await setCoachMode(db, "everyone"); // the owner brings their own key
+    if (await sealStoredTokens(db, userId)) changed = true;
+  }
   setLocalUser(userId);
 
   const source = o.mode === "google" ? googleSource : seedSource;
@@ -109,7 +116,7 @@ async function open(o: BootOptions) {
   });
   (globalThis as typeof globalThis & { __pulseWorker?: Worker }).__pulseWorker = worker;
   worker.start();
-  changed = !o.dataDir;
+  if (!saved) changed = true;
   return { userId, mode: o.mode };
 }
 
@@ -119,7 +126,40 @@ async function asset(name: string): Promise<Response> {
   if (!res.ok) throw new Error(`engine asset ${name}: HTTP ${res.status}`);
   return res;
 }
+/**
+ * The saved database, read straight from the app's file (`pulse-engine://app/db`, LocalEngine.swift's scheme
+ * handler), or null on first run. Never through callAsyncJavaScript: a base64 copy of a large database is what made
+ * iOS end the engine for memory.
+ */
+async function savedDataDir(): Promise<Blob | null> {
+  const res = await realFetch(DB_URL, { cache: "no-store" });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`saved database: HTTP ${res.status}`);
+  const blob = await res.blob();
+  return blob.size ? blob : null;
+}
+
+const DB_URL = new URL("./db", import.meta.url);
+
 const wasm = async (name: string) => WebAssembly.compile(await (await asset(name)).arrayBuffer());
+
+/** A grant stored before tokens were sealed (engine builds before tokenSeal): sealed in place, once. */
+async function sealStoredTokens(d: Db, uid: number): Promise<boolean> {
+  const [row] = await d
+    .select({ accessToken: schema.oauthTokens.accessToken, refreshToken: schema.oauthTokens.refreshToken })
+    .from(schema.oauthTokens)
+    .where(eq(schema.oauthTokens.userId, uid));
+  if (!row || !(needsSealing(row.accessToken) || needsSealing(row.refreshToken))) return false;
+  await d
+    .update(schema.oauthTokens)
+    .set({
+      accessToken: needsSealing(row.accessToken) ? sealToken(row.accessToken) : row.accessToken,
+      refreshToken: needsSealing(row.refreshToken) ? sealToken(row.refreshToken) : row.refreshToken,
+    })
+    .where(eq(schema.oauthTokens.userId, uid));
+  console.info("[engine] sealed the stored Google grant");
+  return true;
+}
 
 async function ensureOwner(d: Db): Promise<number> {
   const [found] = await d.select({ id: schema.user.id }).from(schema.user).where(eq(schema.user.email, OWNER_EMAIL));
@@ -243,12 +283,24 @@ async function cancel(id: number) {
   streams.delete(id);
 }
 
-/** The data directory, gzipped and base64, when something changed since the last one (else null). */
-async function dump(force = false): Promise<string | null> {
+/**
+ * Writes the data directory (gzipped) to the app's file when something changed since the last save, by PUT to the
+ * scheme handler, which writes it atomically. The bytes never cross the JavaScript bridge. Answers the size written,
+ * or null when there was nothing to save.
+ */
+async function save(force = false): Promise<number | null> {
   if (!pg || (!changed && !force)) return null;
   changed = false;
-  const blob = await pg.dumpDataDir("gzip");
-  return toBase64(new Uint8Array(await blob.arrayBuffer()));
+  try {
+    const blob = await pg.dumpDataDir("gzip");
+    // An ArrayBuffer, not the Blob: WebKit hands a custom scheme's handler no body at all for a Blob.
+    const res = await realFetch(DB_URL, { method: "PUT", body: await blob.arrayBuffer(), headers: { "content-type": "application/gzip" } });
+    if (!res.ok) throw new Error(`HTTP ${res.status} ${await res.text().catch(() => "")}`.trim());
+    return blob.size;
+  } catch (err) {
+    changed = true; // try again next time
+    throw err;
+  }
 }
 
 const pulse = {
@@ -261,7 +313,7 @@ const pulse = {
   handle,
   read,
   cancel,
-  dump,
+  save,
   version: process.env.ENGINE_VERSION ?? "dev",
 };
 
