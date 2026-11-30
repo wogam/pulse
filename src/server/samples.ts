@@ -165,3 +165,46 @@ export async function writeSamples(db: Db, table: SampleTable, userId: number, s
     await db.insert(t).values({ userId, bucket: b, ...values }).onConflictDoUpdate({ target: [t.userId, t.bucket], set: values });
   }
 }
+
+/**
+ * Takes the instants in `remove` out and sets those in `add` (Apple Health's gap fill, sources/apple/reconcile.ts),
+ * leaving every other stored sample alone. Returns the instants whose value changed.
+ */
+export async function editSamples(db: Db, table: SampleTable, userId: number, remove: Iterable<number>, add: Map<number, number>): Promise<number[]> {
+  const t = T[table];
+  const gone = new Set(remove);
+  for (const ts of add.keys()) gone.delete(ts);
+  const touched = [...gone, ...add.keys()];
+  if (!touched.length) return [];
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const ts of touched) {
+    if (ts < lo) lo = ts;
+    if (ts + 1 > hi) hi = ts + 1;
+  }
+  const stored = new Map((await load(db, table, userId, lo, hi)).map((r) => [r.bucket, r]));
+  const buckets = new Set(touched.map(bucketOf));
+  const changed: number[] = [];
+  for (const b of buckets) {
+    const base = b * DAY;
+    const after = new Map<number, number>();
+    const r = stored.get(b);
+    if (r) for (let i = 0; i < r.offsets.length; i++) after.set(base + r.offsets[i], r.values[i]);
+    const n = changed.length;
+    for (const ts of gone) if (bucketOf(ts) === b && after.delete(ts)) changed.push(ts);
+    for (const [ts, v] of add) {
+      if (bucketOf(ts) !== b || after.get(ts) === v) continue;
+      after.set(ts, v);
+      changed.push(ts);
+    }
+    if (changed.length === n) continue;
+    const sorted = [...after].sort((a, z) => a[0] - z[0]);
+    if (!sorted.length) {
+      await db.delete(t).where(and(eq(t.userId, userId), eq(t.bucket, b)));
+      continue;
+    }
+    const values = { offsets: sorted.map(([ts]) => ts - base), values: sorted.map(([, v]) => v) };
+    await db.insert(t).values({ userId, bucket: b, ...values }).onConflictDoUpdate({ target: [t.userId, t.bucket], set: values });
+  }
+  return changed;
+}

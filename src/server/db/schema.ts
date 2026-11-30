@@ -220,6 +220,11 @@ export const dailyMetrics = pgTable(
     hrvRangeLow: real("hrv_range_low"),
     hrvRangeHigh: real("hrv_range_high"),
     source: text("source").notNull(),
+    /**
+     * Columns Apple Health filled because Fitbit had nothing (src/server/sources/apple/reconcile.ts), with the value
+     * written. A column whose value no longer matches was overwritten by Google, which always wins. Null: none.
+     */
+    appleFields: jsonb("apple_fields").$type<Record<string, number>>(),
   },
   (t) => [primaryKey({ columns: [t.userId, t.day] })],
 );
@@ -492,7 +497,7 @@ export const loggedEntries = pgTable(
     day: day("day").notNull(),
     data: jsonb("data").notNull(),
     googleName: text("google_name"),
-    /** `pulse`: logged in Pulse. `google`: logged in another app and brought home by the sync. */
+    /** `pulse`: logged in Pulse. `google`: logged in another app and brought home by the sync. `apple`: from Apple Health. */
     source: text("source").notNull().default("pulse"),
     /** Google's `dataSource.platform` for an entry from another app (`FITBIT`, `HEALTH_CONNECT`, ...); null for Pulse's own. */
     app: text("app"),
@@ -572,3 +577,76 @@ export const SYNCED_TABLES = [
   healthRecords, intradayDirty, dailyScores, intradaySeries, reports, foldCheckpoints,
 ] as const;
 
+
+// --- Apple Health ---------------------------------------------------------------------------------
+// What the iPhone app read from HealthKit, as HealthKit holds it, one row per HealthKit object (keyed by its UUID).
+// Never read by scoring or screens: reconcile.ts copies what Fitbit lacks into the canonical tables as source 'apple'.
+
+/** Quantity samples in Pulse units: hr/rhr bpm, hrv_sdnn ms, resp /min, spo2 and body_fat %, kg, ml, kcal, cm, steps. */
+export const appleSamples = pgTable(
+  "apple_samples",
+  {
+    userId: userId(),
+    uuid: text("uuid").notNull(),
+    type: text("type").notNull(),
+    startTs: ts("start_ts").notNull(),
+    endTs: ts("end_ts").notNull(),
+    value: real("value").notNull(),
+    bundle: text("bundle"),
+    device: text("device"),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.uuid] }), index("apple_samples_type_ts").on(t.userId, t.type, t.startTs)],
+);
+
+/** Sleep-analysis samples; `asleep` is HealthKit's asleepUnspecified. In-bed samples are never sent. */
+export const appleSleep = pgTable(
+  "apple_sleep",
+  {
+    userId: userId(),
+    uuid: text("uuid").notNull(),
+    startTs: ts("start_ts").notNull(),
+    endTs: ts("end_ts").notNull(),
+    stage: text("stage", { enum: ["awake", "light", "deep", "rem", "asleep"] }).notNull(),
+    bundle: text("bundle"),
+    device: text("device"),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.uuid] }), index("apple_sleep_ts").on(t.userId, t.startTs)],
+);
+
+/** Workouts; `type` is already Google's exercise type name (RUNNING, ...), mapped on the phone. */
+export const appleWorkouts = pgTable(
+  "apple_workouts",
+  {
+    userId: userId(),
+    uuid: text("uuid").notNull(),
+    startTs: ts("start_ts").notNull(),
+    endTs: ts("end_ts").notNull(),
+    type: text("type").notNull(),
+    name: text("name"),
+    calories: real("calories"),
+    distanceM: real("distance_m"),
+    bundle: text("bundle"),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.uuid] }), index("apple_workouts_ts").on(t.userId, t.startTs)],
+);
+
+/** Per user: whether water, food, weight and body fat from Apple Health are also written to Google Health. */
+export const appleSettings = pgTable("apple_settings", {
+  userId: userId().primaryKey(),
+  forwardToGoogle: boolean("forward_to_google").notNull().default(false),
+});
+
+/**
+ * The heart-rate and steps instants reconcile.ts wrote into hr_days and steps_days for a local day, so a later run
+ * can tell Apple's samples from Google's (which decide which 15-minute blocks are covered) and take its own back.
+ */
+export const appleFill = pgTable(
+  "apple_fill",
+  {
+    userId: userId(),
+    day: day("day").notNull(),
+    kind: text("kind", { enum: ["hr", "steps"] }).notNull(),
+    ts: bigint("ts", { mode: "number" }).array().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.day, t.kind] })],
+);

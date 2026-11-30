@@ -9,6 +9,7 @@
 // JSON differs, so an unchanged recompute writes nothing.
 import { type Db, getDb, row, sql } from "../db";
 import { getProfile } from "../profile";
+import { reconcileDirty } from "../sources/apple/reconcile";
 import { load } from "./data";
 import { stage1 } from "./stage1";
 import { stage2 } from "./stage2";
@@ -22,10 +23,13 @@ export const lastRun = { stage1Days: [] as string[], stage2Days: 0, ms: 0, stage
 /** The worker's hook: recompute when a source changed something, a day is dirty, or the version moved. */
 export async function recomputeIfNeeded(userId: number, changed: boolean): Promise<void> {
   const db = getDb();
-  if (!changed && !(await needsRecompute(db, userId))) return;
   // Scores need age and sex: before onboarding, sync keeps importing and scoring waits.
   const profile = await getProfile(db, userId);
   if (!profile) return;
+  // Before scoring (server worker and on-device engine alike): a pull may have overwritten Apple Health's gap fill,
+  // or filled a gap Apple had covered. Marks what it changes dirty, so it runs before the check below.
+  await reconcileDirty(db, userId, profile.timeZone);
+  if (!changed && !(await needsRecompute(db, userId))) return;
   await recompute(db, { userId, timeZone: profile.timeZone, profile });
   console.info(`[pipeline] user ${userId} recomputed in ${lastRun.ms} ms (stage 1: ${lastRun.stage1Days.length} days, stage 2: ${lastRun.stage2Days} days)`);
 }
