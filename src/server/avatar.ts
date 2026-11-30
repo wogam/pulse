@@ -70,3 +70,15 @@ export async function setAvatar(db: Db, userId: number, file: { bytes: Buffer; t
   const row = { bytes: file.bytes, type: file.type, updatedAt: now };
   await db.insert(avatars).values({ userId, ...row }).onConflictDoUpdate({ target: avatars.userId, set: row });
 }
+
+/**
+ * Checks and stores an uploaded photo (Settings › Account on the web, `PUT /api/v1/account/avatar` in the app): the
+ * sentence to show when it is refused, else null.
+ */
+export async function uploadAvatarFile(db: Db, userId: number, file: unknown): Promise<string | null> {
+  if (!(file instanceof File) || file.size === 0) return "Choose a photo";
+  if (!(AVATAR_TYPES as readonly string[]).includes(file.type)) return "Use a JPEG, PNG or WebP photo";
+  if (file.size > AVATAR_MAX_BYTES) return "Use a photo under 1 MB";
+  await setAvatar(db, userId, { bytes: Buffer.from(await file.arrayBuffer()), type: file.type });
+  return null;
+}

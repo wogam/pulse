@@ -23,6 +23,7 @@ import * as chats from "./coach/chats/route";
 import * as chat from "./coach/chats/[id]/route";
 import * as consent from "./coach/consent/route";
 import * as preferences from "./coach/preferences/route";
+import * as avatar from "./account/avatar/route";
 
 const h = vi.hoisted(() => ({ requestSync: vi.fn(), google: false }));
 vi.mock("@/server/worker", () => ({ requestSync: h.requestSync }));
@@ -209,5 +210,22 @@ describe("/api/v1 writes", () => {
     expect((await chat.GET(call("GET", "/api/v1/coach/chats/someone-elses"), params({ id: "someone-elses" }))).status).toBe(404);
     expect((await chat.DELETE(call("DELETE", `/api/v1/coach/chats/${id}`), params({ id }))).status).toBe(200);
     expect((await chat.GET(call("GET", `/api/v1/coach/chats/${id}`), params({ id }))).status).toBe(404);
+  });
+
+  it("avatar: PUT stores a photo and answers its src, a wrong type is a 400, DELETE removes it", async () => {
+    const put = (file: File) => {
+      const form = new FormData();
+      form.set("photo", file);
+      return avatar.PUT(new NextRequest("http://pulse:3000/api/v1/account/avatar", { method: "PUT", headers: { cookie }, body: form }));
+    };
+    expect((await avatar.PUT(new NextRequest("http://pulse:3000/api/v1/account/avatar", { method: "PUT" }))).status).toBe(401);
+    const bad = await put(new File(["x"], "a.gif", { type: "image/gif" }));
+    expect(bad.status).toBe(400);
+    expect(await bad.json()).toEqual({ error: "Use a JPEG, PNG or WebP photo" });
+    const ok = await put(new File([new Uint8Array([0xff, 0xd8, 0xff])], "a.jpg", { type: "image/jpeg" }));
+    expect(ok.status).toBe(200);
+    expect((await ok.json()).avatar).toMatch(/^\/avatar\?v=\d+$/);
+    const gone = await avatar.DELETE(call("DELETE", "/api/v1/account/avatar"));
+    expect(String((await gone.json()).avatar)).not.toMatch(/^\/avatar\?v=/);
   });
 });
