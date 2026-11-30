@@ -6,14 +6,14 @@ import { createHash } from "node:crypto";
 import { and, between, eq, gte, inArray, lt, ne } from "drizzle-orm";
 import { z } from "zod";
 import { type Db, getDb } from "../../db";
-import { appleFill, dailyMetrics, exercises, loggedEntries, sleepSegments, sleepSessions, syncState } from "../../db/schema";
+import { appleFill, appleValues, dailyMetrics, dailyValues, exercises, loggedEntries, sleepSegments, sleepSessions, syncState } from "../../db/schema";
 import { getProfile } from "../../profile";
 import { readSamples } from "../../samples";
 import { addDays, daysBetween, localDay, localMidnight } from "../../time";
 import { BLOCK_S } from "./reconcile";
 import { EXPORT_KEY } from "./ingest";
 
-export const EXPORT_KINDS = ["hr", "steps", "rhr", "resp", "spo2", "vo2max", "sleep", "workouts", "water", "food", "weight", "bodyFat"] as const;
+export const EXPORT_KINDS = ["hr", "steps", "rhr", "resp", "spo2", "vo2max", "distance", "sleep", "workouts", "water", "food", "weight", "bodyFat"] as const;
 export type ExportKind = (typeof EXPORT_KINDS)[number];
 /** Longest range one request covers, in days. */
 export const MAX_DAYS = 31;
@@ -97,6 +97,24 @@ export async function exportApple(userId: number, input: unknown, o: { db?: Db; 
         if (v == null || (r.appleFields && col in r.appleFields)) continue;
         put(k, r.day, { t: localMidnight(r.day, tz) + 12 * 3600, value: v });
       }
+    }
+  }
+
+  // Distance: Google keeps only a daily total, so it goes as one sample over the local day (up to now, for today).
+  if (kinds.has("distance")) {
+    const rows = await db
+      .select()
+      .from(dailyValues)
+      .where(and(eq(dailyValues.userId, userId), eq(dailyValues.key, "distance"), between(dailyValues.day, from, to)));
+    const apple = new Map(
+      (await db.select().from(appleValues).where(and(eq(appleValues.userId, userId), eq(appleValues.key, "distance"), between(appleValues.day, from, to)))).map((r) => [r.day, r.value]),
+    );
+    const now = Math.floor(o.now ?? Date.now() / 1000);
+    for (const r of rows.sort((a, z) => (a.day < z.day ? -1 : 1))) {
+      if (r.value <= 0 || apple.get(r.day) === r.value) continue; // Apple's own fill is already in HealthKit
+      const start = localMidnight(r.day, tz);
+      const end = Math.min(localMidnight(addDays(r.day, 1), tz), Math.floor(now / 900) * 900);
+      if (end > start) put("distance", r.day, { start, end, value: Math.round(r.value * 1000) });
     }
   }
 

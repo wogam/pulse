@@ -23,14 +23,25 @@ export const EXPORT_KEY = "apple:export";
 /** Journal › Log entries from Apple Health say so (src/lib/log.ts appLabel). */
 export const APPLE_APP = "APPLE_HEALTH";
 
-export const SAMPLE_TYPES = ["hr", "rhr", "hrv_sdnn", "resp", "spo2", "steps", "active_kcal", "weight", "body_fat", "vo2max", "water", "height"] as const;
+/**
+ * Sample types and units (docs/healthkit-sync.md): hr/rhr bpm, hrv_sdnn ms, resp /min, spo2 and body_fat %, steps,
+ * active_kcal kcal, weight kg, vo2max ml/kg/min, water ml, height cm, distance m (walking and running), wrist_temp °C
+ * (Apple's sleeping wrist temperature), mindful min (one session), bp_sys and bp_dia mmHg, glucose mg/dL.
+ * The app sends only the types GET /api/v1/settings lists (`apple.importTypes`); a type this list lacks is dropped, so
+ * a newer app never fails a whole batch on an older server.
+ */
+export const SAMPLE_TYPES = [
+  "hr", "rhr", "hrv_sdnn", "resp", "spo2", "steps", "active_kcal", "weight", "body_fat", "vo2max", "water", "height",
+  "distance", "wrist_temp", "mindful", "bp_sys", "bp_dia", "glucose",
+] as const;
+const KNOWN = new Set<string>(SAMPLE_TYPES);
 
 const Ts = z.number().finite().min(946_684_800).max(4_102_444_800); // 2000–2100, unix seconds
 const Str = z.string().min(1).max(200);
 const Opt = Str.nullish();
 const Input = z
   .object({
-    samples: z.array(z.object({ uuid: Str, type: z.enum(SAMPLE_TYPES), start: Ts, end: Ts, value: z.number().finite().min(0).max(100_000), bundle: Opt, device: Opt })).default([]),
+    samples: z.array(z.object({ uuid: Str, type: z.string().regex(/^[a-z0-9_]{1,40}$/), start: Ts, end: Ts, value: z.number().finite().min(0).max(100_000), bundle: Opt, device: Opt })).default([]),
     sleep: z.array(z.object({ uuid: Str, start: Ts, end: Ts, stage: z.enum(["awake", "light", "deep", "rem", "asleep"]), bundle: Opt, device: Opt })).default([]),
     workouts: z
       .array(
@@ -81,7 +92,7 @@ export function mealAt(ts: number, tz: string): Meal {
 export async function ingestApple(userId: number, input: unknown, o: { db?: Db; now?: number; writer?: LogWriter | null } = {}): Promise<ImportResult> {
   const parsed = Input.safeParse(input ?? {});
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0].message };
-  const b = parsed.data;
+  const b = { ...parsed.data, samples: parsed.data.samples.filter((s) => KNOWN.has(s.type)) };
   const db = o.db ?? getDb();
   const now = o.now ?? Math.floor(Date.now() / 1000);
   const p = await getProfile(db, userId);
