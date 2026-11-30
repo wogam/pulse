@@ -54,3 +54,6 @@ npm-debug.log*
 
 # This machine's compose additions (scripts/deploy.sh loads it when present)
 compose.override.yaml
+
+# The iOS engine's generated modules (pnpm build:local, or --gen)
+/src/local/*.gen.ts

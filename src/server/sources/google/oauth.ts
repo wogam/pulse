@@ -139,11 +139,14 @@ export function authUrl(o: { clientId: string; redirectUri: string; state: strin
   return url.toString();
 }
 
-async function tokenRequest(fetchFn: typeof fetch, params: Record<string, string>, where: string) {
+async function tokenRequest(fetchFn: typeof fetch, params: Record<string, string | undefined>, where: string) {
+  // An installed-app client (the iOS app's on-device engine) has no secret and proves the code with PKCE instead:
+  // empty and missing parameters are left out rather than sent blank.
+  const form = Object.fromEntries(Object.entries(params).filter((e): e is [string, string] => !!e[1]));
   const res = await fetchFn(TOKEN_URL, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams(params),
+    body: new URLSearchParams(form),
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });
   const body = parseJson(await res.text()) as
@@ -210,7 +213,7 @@ function verifiedAccount(idToken: string | undefined, clientId: string): { email
 export async function exchangeCode(
   db: Db,
   userId: number,
-  o: { google: Google; redirectUri: string; code: string } & Deps,
+  o: { google: Google; redirectUri: string; code: string; codeVerifier?: string } & Deps,
 ): Promise<{ email: string; picture: string | null; name: string | null }> {
   const { fetch: fetchFn = fetch, now = Date.now } = o;
   const r = await tokenRequest(
@@ -220,6 +223,7 @@ export async function exchangeCode(
       client_id: o.google.clientId,
       client_secret: o.google.clientSecret,
       redirect_uri: o.redirectUri,
+      code_verifier: o.codeVerifier,
       grant_type: "authorization_code",
     },
     "token exchange",
