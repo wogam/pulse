@@ -4,6 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { and, eq, gte, inArray, isNotNull, lt } from "drizzle-orm";
 import { appLabel, describeEntry, LOG_TYPES, READABLE, scopeUrl, type LogType } from "@/lib/log";
+import type { SQL } from "drizzle-orm";
 import { type Db, row, rows, sql } from "./db";
 import { loggedEntries, oauthTokens, syncState } from "./db/schema";
 import type { GoogleClient } from "./sources/google/client";
@@ -131,7 +132,8 @@ export async function importEntries(
   const mine = and(eq(loggedEntries.userId, userId), eq(loggedEntries.type, type), gte(loggedEntries.ts, o.from), lt(loggedEntries.ts, o.to));
   const held = await db.select().from(loggedEntries).where(mine);
   const byKey = new Map(held.filter((r) => r.googleName).map((r) => [pointKey(r.googleName!), r]));
-  const unnamed = held.filter((r) => !r.googleName);
+  // Apple Health's unforwarded entries never get a Google name: only Pulse's own unfinished writes are matched.
+  const unnamed = held.filter((r) => !r.googleName && r.source === "pulse");
   const seen = new Set<string>();
   let changed = false;
 
@@ -234,8 +236,7 @@ export async function waterOn(db: Db, userId: number, day: string): Promise<numb
     sql`select
       coalesce((select value from daily_values where user_id = ${userId} and day = ${day} and key = 'water'), 0) synced,
       coalesce((select sum((data->>'ml')::numeric) from logged_entries
-        where user_id = ${userId} and type = 'hydration-log' and day = ${day} and source = 'pulse'
-          and created_at > coalesce((select last_success_at from sync_state where user_id = ${userId} and type = 'hydration-log'), 0)), 0) pending`,
+        where user_id = ${userId} and type = 'hydration-log' and day = ${day} and ${pending(sql`'hydration-log'`)}), 0) pending`,
   );
   return Number(r?.synced ?? 0) + Number(r?.pending ?? 0);
 }
@@ -253,6 +254,15 @@ export async function rewindSync(db: Db, userId: number, type: LogType, day: str
     .where(and(eq(syncState.userId, userId), eq(syncState.type, type), isNotNull(syncState.syncedThrough)));
 }
 
+/**
+ * A logged entry Google's roll-up cannot hold yet: Pulse's own, or Apple Health's written to Google, logged after the
+ * type's last sync; and Apple Health's never written to Google, always. `t` qualifies the columns (`l.` in a join).
+ */
+function pending(type: SQL, t: SQL = sql``) {
+  const since = sql`${t}created_at > coalesce((select last_success_at from sync_state ss where ss.user_id = ${t}user_id and ss.type = ${type}), 0)`;
+  return sql`((${t}source = 'pulse' and ${since}) or (${t}source = 'apple' and (${t}google_name is null or ${since})))`;
+}
+
 export type DayTotals = { day: string; water: number | null; kcal: number | null };
 
 /** `waterOn` and `foodOn`'s kcal for every day in [from, to], in one query; null for a day with nothing. */
@@ -262,9 +272,9 @@ export async function totalsBetween(db: Db, userId: number, from: string, to: st
     sql`with d as (select to_char(g, 'YYYY-MM-DD') as day from generate_series(${from}::date, ${to}::date, interval '1 day') g),
       -- daily_values.day is text (it also holds 'latest'); logged_entries.day is a date.
       v as (select day, key, value from daily_values where user_id = ${userId} and day between ${from} and ${to} and key in ('water', 'calories_in')),
-      p as (select to_char(l.day, 'YYYY-MM-DD') as day, l.type, l.data from logged_entries l where l.user_id = ${userId} and l.source = 'pulse' and l.day between ${from}::date and ${to}::date
+      p as (select to_char(l.day, 'YYYY-MM-DD') as day, l.type, l.data from logged_entries l where l.user_id = ${userId} and l.day between ${from}::date and ${to}::date
         and l.type in ('hydration-log', 'nutrition-log')
-        and l.created_at > coalesce((select last_success_at from sync_state s where s.user_id = ${userId} and s.type = l.type), 0))
+        and ${pending(sql`l.type`, sql`l.`)})
     select d.day,
       (select value from v where v.day = d.day and key = 'water') water,
       (select value from v where v.day = d.day and key = 'calories_in') kcal,
@@ -288,8 +298,7 @@ export async function foodOn(db: Db, userId: number, day: string): Promise<Food 
   const r = await row<{ synced: number; kcal: number | null; protein: number | null; carbs: number | null; fat: number | null; pk: number; pp: number; pc: number; pf: number; n: number }>(
     db,
     sql`with v as (select key, value from daily_values where user_id = ${userId} and day = ${day} and key in ('calories_in', 'protein', 'carbs', 'fat')),
-      p as (select data from logged_entries where user_id = ${userId} and type = 'nutrition-log' and day = ${day} and source = 'pulse'
-        and created_at > coalesce((select last_success_at from sync_state where user_id = ${userId} and type = 'nutrition-log'), 0))
+      p as (select data from logged_entries where user_id = ${userId} and type = 'nutrition-log' and day = ${day} and ${pending(sql`'nutrition-log'`)})
     select
       (select count(*) from v)::int synced,
       (select value from v where key = 'calories_in') kcal,

@@ -16,7 +16,7 @@ import { InfoButton } from "@/components/shells/InfoButton"
 import { SectionShell } from "@/components/shells/SectionShell"
 import { Card } from "@/components/ui/card"
 import { getStrain } from "@/server/queries/strain"
-import { getWeeklyTrends, type TrendViewKey } from "@/server/queries/trendView"
+import { getWeeklyTrends, WEEKLY_TRENDS } from "@/server/queries/trendView"
 import { WeeklyTrends } from "@/components/metrics/WeeklyTrends"
 import type { StrainVM } from "@/server/queries/types"
 import { pageDay, type SearchParams } from "../_lib/day"
@@ -26,7 +26,7 @@ import { CAPTION, hrSeries, LABEL, statProps, TodayVsLegend } from "../_lib/view
 export const metadata = { title: "Strain", description: "Day Strain, your Strain Target, heart-rate zones, activities, calories burned and workout time." }
 
 /** Weekly Trends in the reference app's order (strain-weekly-trends-*). */
-const WEEKLY: readonly TrendViewKey[] = ["strain", "zones13", "zones45", "steps", "calories", "strength"]
+const WEEKLY = WEEKLY_TRENDS.strain
 
 /** Strain `/strain?d=` (spec §7.3). */
 export default async function StrainPage({ searchParams }: PageProps<"/strain">) {

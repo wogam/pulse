@@ -7,6 +7,7 @@ import { useChat } from "@ai-sdk/react"
 import { DefaultChatTransport, lastAssistantMessageIsCompleteWithApprovalResponses, type UIMessage } from "ai"
 import { Activity, ArrowUp, Check, ChevronRight, Copy, Dumbbell, History, Moon, NotebookPen, PanelLeftClose, PanelLeftOpen, Pencil, RotateCcw, Settings2, Square, type LucideIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { TOOL_RUNNING } from "@/lib/coachLog"
 import type { dayDigest } from "@/server/coach/tools"
 import type { ChatCursor, ChatGroup } from "@/server/coach/store"
 import { Mark } from "@/components/brand/Mark"
@@ -32,17 +33,6 @@ const SUGGESTION_ICONS: Record<CoachSuggestion["key"], LucideIcon> = {
   brief: Activity, recovery: Activity, training: Dumbbell, hrv: Activity, sleep: Moon, strain: Dumbbell, sync: Moon,
 }
 
-const RUNNING: Record<string, string> = {
-  get_day: "Looking at your day…",
-  get_sleep: "Reading your sleep and bedtime plan…",
-  get_activity: "Checking workout intensity…",
-  get_trend: "Checking your trends…",
-  get_activities: "Looking at your workouts…",
-  get_journal_impacts: "Reading your journal…",
-  get_health: "Checking your Health Monitor…",
-  get_report: "Reading your report…",
-  get_profile: "Checking your profile…",
-}
 
 const REASON: Record<string, string> = {
   calibrating: "Calibrating",
@@ -119,7 +109,7 @@ function PartView({ part, onAnswer }: { part: Part; onAnswer?: Answer }) {
   if (isLogTool(name)) return <LogConfirm name={name} part={part as LogPart} onAnswer={onAnswer} />
   const tool = part as Part & { state: string; output?: unknown }
   if (tool.state === "output-error") return <Caption>Couldn’t read that part of your data.</Caption>
-  if (tool.state !== "output-available") return <Caption live>{RUNNING[name] ?? "Looking at your data…"}</Caption>
+  if (tool.state !== "output-available") return <Caption live>{TOOL_RUNNING[name] ?? "Looking at your data…"}</Caption>
   if (name === "get_day") return <div className="space-y-2"><DayCard d={tool.output as DayDigest} /><Evidence name={name} output={tool.output} /></div>
   return <Evidence name={name} output={tool.output} />
 }

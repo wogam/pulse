@@ -22,7 +22,8 @@ vi.mock("@/server/worker", async (orig) => ({ ...(await orig<object>()), ...work
 
 const ROOT = process.cwd();
 /** Deliberately public: liveness, the OAuth round trip (the callback checks its state), better-auth, signing in and out. */
-const PUBLIC = [/^\/healthz$/, /^\/oauth\//, /^\/api\/auth\//, /^\/login(\/|$)/, /^\/logout$/];
+// /native/*: the app's web sheet, which checks its one-time token or the session itself (src/server/native.ts).
+const PUBLIC = [/^\/healthz$/, /^\/oauth\//, /^\/native\//, /^\/api\/auth\//, /^\/login(\/|$)/, /^\/logout$/];
 
 const demoCfg = parseConfig({});
 // Open sign-up: these test better-auth itself; the invite gate has its own tests in auth.test.ts.

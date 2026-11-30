@@ -6,8 +6,8 @@ import { CYCLE_SYMPTOMS, FLOWS, isCycleKind, MEALS, MOODS, OVULATION_RESULTS, RE
 import type { ActionResult } from "./actions/journal";
 import { getConfig } from "./config";
 import { getDb } from "./db";
-import { isReadable, logAccess, rewindSync, saveEntries, type LogResult, type LogWriter, type NewEntry } from "./log";
-import { getProfile } from "./profile";
+import { deleteEntry, isReadable, logAccess, rewindSync, saveEntries, type LogResult, type LogWriter, type NewEntry } from "./log";
+import { getProfile, userTimeZone } from "./profile";
 import { createGoogleClient } from "./sources/google/client";
 import { addDays, fromWall, localDay } from "./time";
 import { requestSync } from "./worker";
@@ -130,4 +130,22 @@ export async function logFor(userId: number, input: LogInput): Promise<ActionRes
     requestSync({ userId, force: true });
   }
   return { ok: true, data: { demo: dataSource !== "google" } };
+}
+
+const Delete = z.object({ id: z.uuid() });
+
+/** Deletes `userId`'s logged entry here and, when it was written there, at Google. */
+export async function deleteLogFor(userId: number, input: z.input<typeof Delete>): Promise<ActionResult> {
+  const r = Delete.safeParse(input);
+  if (!r.success) return { ok: false, error: r.error.issues[0].message };
+  const { dataSource } = getConfig();
+  const tz = dataSource === "google" ? ((await userTimeZone(getDb(), userId)) ?? "UTC") : "UTC";
+  const res = await deleteEntry(getDb(), userId, r.data.id, dataSource === "google" ? logWriter(userId, tz) : null);
+  revalidatePath("/journal");
+  if (!res.ok) return { ok: false, error: LOG_MESSAGE[res.reason] };
+  if (dataSource === "google" && res.type && res.day && isReadable(res.type)) {
+    await rewindSync(getDb(), userId, res.type, res.day, tz);
+    requestSync({ userId, force: true });
+  }
+  return { ok: true, data: undefined };
 }

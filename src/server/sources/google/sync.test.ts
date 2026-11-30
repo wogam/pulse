@@ -190,6 +190,7 @@ describe("google sync", () => {
     expect(await day("2026-10-01")).toEqual({
       userId: USER,
       day: "2026-10-01",
+      appleFields: null,
       hrvMs: 41.5,
       hrvDeepMs: 47,
       rhrBpm: 57,
@@ -342,6 +343,18 @@ describe("google sync", () => {
       await recompute(db, OPTS);
       expect((await scores("2026-10-01")).activities).toEqual([]);
       expect((await scores("2026-10-01")).sleep.reason).toBe("band_not_worn");
+    });
+
+    it("never prunes Apple Health's rows, which Google never returns", async () => {
+      const { source, advance } = setup();
+      await source.pull(USER);
+      const night = { day: "2026-09-30", startTs: s("2026-09-29T17:00:00Z"), endTs: s("2026-09-30T01:00:00Z"), isMain: false, processed: true, source: "apple" };
+      await db.insert(sleepSessions).values({ userId: USER, id: "apple:1", ...night });
+      await db.insert(exercises).values({ userId: USER, id: "apple:w", day: "2026-09-30", startTs: s("2026-09-30T03:00:00Z"), endTs: s("2026-09-30T04:00:00Z"), type: "YOGA", source: "apple" });
+      advance(15 * 60_000);
+      await source.pull(USER);
+      expect(await ids(sleepSessions)).toContain("apple:1");
+      expect(await ids(exercises)).toContain("apple:w");
     });
 
     it("a failed fetch, or a page with a point we cannot read, deletes nothing", async () => {

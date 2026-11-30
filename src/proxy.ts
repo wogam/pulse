@@ -1,8 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getSessionCookie } from "better-auth/cookies";
+import { NATIVE_COOKIE, nativeEnd } from "@/server/native";
 
-/** Open without a session: the signed-out pages (and /login/demo), and /logout. The matcher skips a few more. */
-const PUBLIC = ["/login", "/signup", "/forgot", "/logout"];
+/** Open without a session: the signed-out pages (and /login/demo), /logout and the native sheet's /native/*. The matcher skips a few more. */
+const PUBLIC = ["/login", "/signup", "/forgot", "/logout", "/native"];
 
 /**
  * The optimistic sign-in gate: only checks that a session cookie exists (no database on every request). The (app)
@@ -14,7 +15,17 @@ export function proxy(req: NextRequest) {
   const open = PUBLIC.some((p) => path === p || path.startsWith(`${p}/`));
   // A signed-in visitor on /login or /signup is sent home by the page itself, after a real session check: doing it
   // here on the cookie alone would loop an expired cookie between "/" and /login.
-  if (!open && !getSessionCookie(req)) return NextResponse.redirect(new URL("/login", req.url));
+  if (open) return;
+  if (getSessionCookie(req)) {
+    // The native app's web sheet: its flow ends back in the app, not on the web's Home or Settings (src/server/native.ts).
+    // Absolute, like the /login redirect: Next refuses a relative Location from the proxy (a 500 in production). Next
+    // also writes 127.0.0.1 as localhost there, so a local sheet keeps its cookies only on http://localhost.
+    const end = req.cookies.has(NATIVE_COOKIE) && nativeEnd(path, req.nextUrl.searchParams);
+    return end ? NextResponse.redirect(new URL(end, req.url)) : undefined;
+  }
+  // The native clients' JSON API gets a JSON 401 it can act on, not a redirect to the sign-in page's HTML.
+  if (path.startsWith("/api/v1/")) return NextResponse.json({ error: "signed_out" }, { status: 401, headers: { "cache-control": "no-store" } });
+  return NextResponse.redirect(new URL("/login", req.url));
 }
 
 export const config = {

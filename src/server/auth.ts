@@ -6,7 +6,7 @@ import { betterAuth } from "better-auth";
 import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
 import { drizzleAdapter } from "@better-auth/drizzle-adapter";
 import { nextCookies } from "better-auth/next-js";
-import { username } from "better-auth/plugins";
+import { oneTimeToken, username } from "better-auth/plugins";
 import { headers } from "next/headers";
 import { cache } from "react";
 import { claimInvite, inviteUsedBy, isOwnerEmail, signupMode, userCount } from "./admin";
@@ -112,6 +112,9 @@ function createAuth(db: Db) {
     },
     plugins: [
       username({ minUsernameLength: 3, maxUsernameLength: 30, usernameValidator: (u) => USERNAME_RE.test(u.toLowerCase()) }), // stored lowercase
+      // The native app's hand-off to its web sheet and back (src/server/native.ts): minted only on the server, kept
+      // hashed, good for one use within 3 minutes.
+      oneTimeToken({ expiresIn: 3, storeToken: "hashed", disableClientRequest: true }),
       nextCookies(), // last: lets Server Actions set the session cookie
     ],
   });

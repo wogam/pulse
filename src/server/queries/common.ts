@@ -25,6 +25,7 @@ import type {
 import { STRENGTH_TYPES } from "@/core/algorithms/healthspan";
 import { toStrainScale } from "@/core/scoring/strain";
 import { stressLevel } from "@/lib/bands";
+import { parseDay } from "@/lib/url";
 import { addDays, localDay, localMidnight } from "../time";
 import type { ActivityKind, DayPoint, Metric, MetricTag, ReasonCode, SleepPlanVM, Span, StressDayChart, TimelineItem, TimePoint } from "./types";
 
@@ -62,6 +63,15 @@ export async function ctxOf(db: Db, userId: number): Promise<QueryCtx> {
 }
 
 export const todayOf = (ctx: QueryCtx) => localDay(ctx.now, ctx.timeZone);
+
+/**
+ * A raw `?d=` value as a day in the user's time zone (no request or redirect): missing → today; unparsable, future
+ * or too old → today with `rejected: true`. Pages redirect on `rejected` (pageDay); the JSON API just uses today.
+ */
+export function dayOf(ctx: QueryCtx, raw: string | string[] | null | undefined) {
+  const today = todayOf(ctx);
+  return { ...parseDay(raw ?? undefined, today), today };
+}
 
 export type MetricsRow = {
   day: string;

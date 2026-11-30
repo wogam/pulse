@@ -1,6 +1,5 @@
 import { redirect } from "next/navigation"
-import { parseDay } from "@/lib/url"
-import { todayOf, userCtx } from "@/server/queries/common"
+import { dayOf, userCtx } from "@/server/queries/common"
 
 export type SearchParams = Promise<Record<string, string | string[] | undefined>>
 
@@ -10,8 +9,7 @@ export type SearchParams = Promise<Record<string, string | string[] | undefined>
  */
 export async function pageDay(searchParams: SearchParams, path: string) {
   const [sp, ctx] = await Promise.all([searchParams, userCtx()])
-  const today = todayOf(ctx)
-  const { d, rejected } = parseDay(sp.d, today)
+  const { d, today, rejected } = dayOf(ctx, sp.d)
   if (rejected) {
     const q = new URLSearchParams()
     for (const [k, v] of Object.entries(sp)) if (k !== "d" && typeof v === "string") q.set(k, v)
