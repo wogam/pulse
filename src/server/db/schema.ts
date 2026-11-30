@@ -225,6 +225,11 @@ export const dailyMetrics = pgTable(
      * written. A column whose value no longer matches was overwritten by Google, which always wins. Null: none.
      */
     appleFields: jsonb("apple_fields").$type<Record<string, number>>(),
+    /**
+     * For a column in `appleFields` that replaced Google's value because Apple Health is the preferred source for that
+     * metric (apple_settings.prefer): Google's value, put back when Apple's goes or the preference returns to Fitbit.
+     */
+    googleFields: jsonb("google_fields").$type<Record<string, number>>(),
   },
   (t) => [primaryKey({ columns: [t.userId, t.day] })],
 );
@@ -630,11 +635,31 @@ export const appleWorkouts = pgTable(
   (t) => [primaryKey({ columns: [t.userId, t.uuid] }), index("apple_workouts_ts").on(t.userId, t.startTs)],
 );
 
-/** Per user: whether water, food, weight and body fat from Apple Health are also written to Google Health. */
+/**
+ * Per user: whether water, food, weight and body fat from Apple Health are also written to Google Health, and the
+ * metrics whose preferred source is Apple Health (reconcile.ts PREFERABLE; a metric not listed prefers Fitbit).
+ */
 export const appleSettings = pgTable("apple_settings", {
   userId: userId().primaryKey(),
   forwardToGoogle: boolean("forward_to_google").notNull().default(false),
+  prefer: jsonb("prefer").$type<Record<string, "apple" | "fitbit">>().notNull().default({}),
 });
+
+/**
+ * The daily_values reconcile.ts wrote from Apple Health (distance, glucose), with the value written, so a later run
+ * can tell a value Google wrote since. `google` is the value Apple displaced when it is the preferred source.
+ */
+export const appleValues = pgTable(
+  "apple_values",
+  {
+    userId: userId(),
+    day: day("day").notNull(),
+    key: text("key").notNull(),
+    value: real("value").notNull(),
+    google: real("google"),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.day, t.key] })],
+);
 
 /**
  * The heart-rate and steps instants reconcile.ts wrote into hr_days and steps_days for a local day, so a later run

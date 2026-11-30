@@ -191,6 +191,7 @@ describe("google sync", () => {
       userId: USER,
       day: "2026-10-01",
       appleFields: null,
+      googleFields: null,
       hrvMs: 41.5,
       hrvDeepMs: 47,
       rhrBpm: 57,

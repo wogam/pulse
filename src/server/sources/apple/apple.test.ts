@@ -3,14 +3,30 @@
 import { and, eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "../../db";
-import { appleFill, appleSettings, dailyMetrics, exercises, hrDays, intradayDirty, loggedEntries, oauthTokens, profile, sleepSegments, sleepSessions } from "../../db/schema";
+import {
+  appleFill,
+  appleSamples,
+  appleSettings,
+  appleValues,
+  dailyMetrics,
+  dailyValues,
+  exercises,
+  hrDays,
+  intradayDirty,
+  loggedEntries,
+  oauthTokens,
+  profile,
+  sleepSegments,
+  sleepSessions,
+} from "../../db/schema";
 import type { LogWriter } from "../../log";
 import { readSamples } from "../../samples";
 import { freshDb, PROFILE, TZ, USER } from "../../testing";
 import { localMidnight } from "../../time";
 import { exportApple } from "./export";
 import { ingestApple, mealAt } from "./ingest";
-import { reconcileApple, sessionsOf } from "./reconcile";
+import { decide, reconcileApple, reconcileDirty, sessionsOf } from "./reconcile";
+import { appleSettingsOf, setAppleSettings } from "./settings";
 import { scopeUrl } from "@/lib/log";
 
 const h = vi.hoisted(() => ({ google: true }));
@@ -212,5 +228,116 @@ describe("export", () => {
 
   it("refuses a range over 31 days", async () => {
     expect(await exportApple(USER, { from: "2026-09-01", to: "2026-10-15" }, { db })).toEqual({ ok: false, error: "At most 31 days a request" });
+  });
+});
+
+describe("new sample types", () => {
+  it("stores them, and drops a type this server doesn't know instead of refusing the batch", async () => {
+    const r = await ingest({
+      samples: [
+        sample("t", "wrist_temp", MID + 3 * 3600, 36.2),
+        sample("m", "mindful", MID + 8 * 3600, 10),
+        sample("bs", "bp_sys", MID + 9 * 3600, 121),
+        sample("bd", "bp_dia", MID + 9 * 3600, 79),
+        sample("x", "some_future_type", MID + 9 * 3600, 1),
+      ],
+    });
+    expect(r.ok && r.data.accepted).toBe(4);
+    expect((await db.select({ type: appleSamples.type }).from(appleSamples)).map((x) => x.type).sort()).toEqual(["bp_dia", "bp_sys", "mindful", "wrist_temp"]);
+  });
+
+  it("fills distance (one source, km) and glucose, then stands back once Google writes them", async () => {
+    const watch = { bundle: "w", device: "Watch" };
+    const phone = { bundle: "p", device: "iPhone" };
+    await ingest({
+      samples: [
+        { ...sample("d1", "distance", MID + 9 * 3600, 3000, watch), end: MID + 10 * 3600 },
+        { ...sample("d2", "distance", MID + 11 * 3600, 2000, watch), end: MID + 12 * 3600 },
+        { ...sample("d3", "distance", MID + 9 * 3600, 4000, phone), end: MID + 10 * 3600 },
+        sample("g1", "glucose", MID + 8 * 3600, 90),
+        sample("g2", "glucose", MID + 13 * 3600, 110),
+      ],
+    });
+    const values = async () => Object.fromEntries((await db.select().from(dailyValues).where(eq(dailyValues.day, DAY))).map((r) => [r.key, r.value]));
+    expect(await values()).toEqual({ distance: 5, glucose: 100 });
+
+    // Google's roll-up arrives; it marks nothing dirty, but the pipeline's reconcile still sees the overwrite.
+    await db.update(dailyValues).set({ value: 6.2 }).where(and(eq(dailyValues.day, DAY), eq(dailyValues.key, "distance")));
+    await reconcileDirty(db, USER, TZ);
+    expect(await values()).toEqual({ distance: 6.2, glucose: 100 });
+    expect((await db.select().from(appleValues)).map((r) => r.key)).toEqual(["glucose"]);
+
+    await ingest({ deleted: ["g1", "g2"] });
+    expect(await values()).toEqual({ distance: 6.2 });
+  });
+});
+
+describe("preferred source", () => {
+  it("decides each value", () => {
+    // Fitbit first: fills only a gap.
+    expect(decide({ current: null, apple: 5, preferApple: false })).toEqual({ write: 5, owned: 5, displaced: null });
+    expect(decide({ current: 4, apple: 5, preferApple: false })).toEqual({});
+    // Apple first: replaces Google's and keeps it aside.
+    expect(decide({ current: 4, apple: 5, preferApple: true })).toEqual({ write: 5, owned: 5, displaced: 4 });
+    // Google wrote again since: Apple's again, with Google's new value aside.
+    expect(decide({ current: 3, owned: 5, displaced: 4, apple: 5, preferApple: true })).toEqual({ write: 5, owned: 5, displaced: 3 });
+    // Back to Fitbit, or Apple's gone: Google's value returns.
+    expect(decide({ current: 5, owned: 5, displaced: 4, apple: 5, preferApple: false })).toEqual({ write: 4 });
+    expect(decide({ current: 5, owned: 5, displaced: 4, apple: null, preferApple: true })).toEqual({ write: 4 });
+    expect(decide({ current: 5, owned: 5, displaced: null, apple: null, preferApple: false })).toEqual({ write: null });
+    expect(decide({ current: 5, owned: 5, displaced: null, apple: 5, preferApple: false })).toEqual({ owned: 5, displaced: null });
+  });
+
+  it("puts Apple's value over Fitbit's when chosen, and gives it back", async () => {
+    await db.insert(dailyMetrics).values({ userId: USER, day: DAY, rhrBpm: 52, source: "google" });
+    await ingest({ samples: [sample("a", "rhr", MID + 8 * 3600, 58)] });
+    const rhr = async () => (await db.select().from(dailyMetrics).where(eq(dailyMetrics.day, DAY)))[0];
+    expect((await rhr()).rhrBpm).toBe(52);
+
+    const set = await setAppleSettings(db, USER, { prefer: { rhr: "apple" } });
+    expect(set).toEqual({ ok: true, data: { days: [DAY] } });
+    expect(await rhr()).toMatchObject({ rhrBpm: 58, appleFields: { rhrBpm: 58 }, googleFields: { rhrBpm: 52 } });
+    expect((await appleSettingsOf(db, USER, "google")).prefer).toMatchObject({ rhr: "apple", steps: "fitbit" });
+
+    // Google's sync writes the column again: Apple's goes back on, with Google's new value aside.
+    await db.update(dailyMetrics).set({ rhrBpm: 53 }).where(eq(dailyMetrics.day, DAY));
+    await reconcileApple(db, USER, TZ, [DAY]);
+    expect(await rhr()).toMatchObject({ rhrBpm: 58, googleFields: { rhrBpm: 53 } });
+
+    await setAppleSettings(db, USER, { prefer: { rhr: "fitbit" } });
+    expect(await rhr()).toMatchObject({ rhrBpm: 53, appleFields: null, googleFields: null });
+  });
+
+  it("puts Fitbit's distance back when Apple's samples go", async () => {
+    await db.insert(dailyValues).values({ userId: USER, day: DAY, key: "distance", value: 6.2 });
+    await setAppleSettings(db, USER, { prefer: { distance: "apple" } });
+    await ingest({ samples: [{ ...sample("d", "distance", MID + 9 * 3600, 4100), end: MID + 10 * 3600 }] });
+    const dist = async () => (await db.select().from(dailyValues).where(eq(dailyValues.day, DAY)))[0]?.value;
+    expect(await dist()).toBe(4.1);
+    await ingest({ deleted: ["d"] });
+    expect(await dist()).toBe(6.2);
+    expect(await db.select().from(appleValues)).toHaveLength(0);
+  });
+
+  it("refuses an unknown metric or an empty change, and keeps forwardToGoogle", async () => {
+    expect((await setAppleSettings(db, USER, { prefer: { hrv: "apple" } })).ok).toBe(false);
+    expect((await setAppleSettings(db, USER, {})).ok).toBe(false);
+    await setAppleSettings(db, USER, { forwardToGoogle: true });
+    await setAppleSettings(db, USER, { prefer: { steps: "apple" } });
+    expect(await appleSettingsOf(db, USER, "google")).toMatchObject({ forwardToGoogle: true, prefer: { steps: "apple" } });
+  });
+});
+
+describe("distance export", () => {
+  it("sends Google's daily distance over the day, not Apple's fill", async () => {
+    const next = "2026-10-02";
+    await db.insert(dailyValues).values([
+      { userId: USER, day: DAY, key: "distance", value: 6.25 },
+      { userId: USER, day: next, key: "distance", value: 3 },
+    ]);
+    await db.insert(appleValues).values({ userId: USER, day: next, key: "distance", value: 3 });
+    const r = await exportApple(USER, { from: DAY, to: next, kinds: ["distance"] }, { db, now: NOW });
+    if (!r.ok) throw new Error(r.error);
+    expect(r.data.days.map((d) => [d.kind, d.day, d.items])).toEqual([["distance", DAY, [{ start: MID, end: localMidnight(next, TZ), value: 6250 }]]]);
   });
 });

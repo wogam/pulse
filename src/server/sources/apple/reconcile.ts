@@ -3,14 +3,32 @@
 //   - a daily metric column that is empty (daily_metrics.apple_fields remembers which, and the value written)
 //   - a night no Google session overlaps, and a workout no Google exercise overlaps by half
 //   - heart rate and steps in 15-minute blocks with no Google sample (apple_fill remembers the instants written)
-// Google always wins: its sync overwrites a filled column or a block's samples, and the next reconcile of that day
-// sees it and stands back. Deterministic and idempotent: a run over unchanged data writes nothing.
+//   - distance and glucose in daily_values when Google has no value for the day (apple_values remembers them)
+// Google wins, unless the user made Apple Health the preferred source for a daily metric (apple_settings.prefer,
+// PREFERABLE below): then Apple's value replaces Google's, which is kept aside and put back when Apple's goes or the
+// preference returns to Fitbit. Sleep, workouts and intraday heart rate and steps always put Fitbit first.
+// Google's sync overwrites a filled value or a block's samples, and the next reconcile of that day sees it.
+// Deterministic and idempotent: a run over unchanged data writes nothing.
 //
 // HRV is never filled (HealthKit's SDNN is not Fitbit's RMSSD, and mixing them would move Recovery's baselines),
-// nor skin temperature (another baseline). Both stay in apple_samples only.
+// nor wrist temperature (another baseline). Mindful minutes and blood pressure have no place in Pulse's tables yet.
+// All of them stay in apple_samples only.
 import { and, eq, gte, inArray, lt, ne, or, sql } from "drizzle-orm";
 import { type Db, rows } from "../../db";
-import { appleFill, appleSamples, appleSleep, appleWorkouts, dailyMetrics, exercises, intradayDirty, sleepSegments, sleepSessions } from "../../db/schema";
+import {
+  appleFill,
+  appleSamples,
+  appleSettings,
+  appleSleep,
+  appleValues,
+  appleWorkouts,
+  dailyMetrics,
+  dailyValues,
+  exercises,
+  intradayDirty,
+  sleepSegments,
+  sleepSessions,
+} from "../../db/schema";
 import { editSamples, readSamples, type SampleTable } from "../../samples";
 import { addDays, localDay, localMidnight } from "../../time";
 
@@ -36,6 +54,62 @@ export const DAILY_FILL = {
 } as const;
 type FillColumn = keyof typeof DAILY_FILL;
 
+/** daily_values keys Apple may fill (Google's daily roll-ups), and the apple_samples type each comes from. */
+export const VALUE_FILL = { distance: "distance", glucose: "glucose" } as const;
+type FillKey = keyof typeof VALUE_FILL;
+
+/** Metrics the user can prefer Apple Health for, and the column or daily_values key each one is. */
+export const PREFERABLE = {
+  steps: { column: "steps" },
+  distance: { key: "distance" },
+  rhr: { column: "rhrBpm" },
+  resp: { column: "respBpm" },
+  spo2: { column: "spo2Pct" },
+  vo2max: { column: "vo2maxDaily" },
+  weight: { column: "weightKg" },
+  bodyFat: { column: "bodyFatPct" },
+  glucose: { key: "glucose" },
+} as const satisfies Record<string, { column: FillColumn } | { key: FillKey }>;
+export type Preferable = keyof typeof PREFERABLE;
+export type Prefer = Partial<Record<Preferable, "apple" | "fitbit">>;
+
+/** The columns and keys whose preferred source is Apple Health. */
+function appleFirst(prefer: Prefer): Set<string> {
+  const out = new Set<string>();
+  for (const [m, src] of Object.entries(prefer)) {
+    const p = PREFERABLE[m as Preferable];
+    if (src === "apple" && p) out.add("column" in p ? p.column : p.key);
+  }
+  return out;
+}
+
+/**
+ * One filled value's next state. `current` is what the table holds, `owned` what Apple wrote there last (undefined:
+ * not Apple's), `displaced` Google's value that Apple's replaced, `apple` Apple's value for the day now.
+ * Returns the value to write (undefined: leave it) and the new `owned` and `displaced`.
+ */
+export function decide(x: { current: number | null; owned?: number; displaced?: number | null; apple: number | null; preferApple: boolean }): {
+  write?: number | null;
+  owned?: number;
+  displaced?: number | null;
+} {
+  let { owned, displaced } = x;
+  // Google wrote since: its value now, and nothing of Apple's to put back.
+  if (owned !== undefined && x.current !== owned) [owned, displaced] = [undefined, undefined];
+  const { current, apple } = x;
+  if (owned === undefined) {
+    if (apple === null) return {};
+    if (current === null) return { write: apple, owned: apple, displaced: null };
+    if (x.preferApple && apple !== current) return { write: apple, owned: apple, displaced: current };
+    return {};
+  }
+  const back = displaced ?? null;
+  if (apple === null) return { write: back };
+  if (!x.preferApple && back !== null) return { write: back };
+  if (apple !== current) return { write: apple, owned: apple, displaced };
+  return { owned, displaced };
+}
+
 type Sample = typeof appleSamples.$inferSelect;
 const r2 = (x: number) => Math.round(x * 100) / 100;
 const sourceKey = (s: { bundle: string | null; device?: string | null }) => `${s.bundle ?? ""}|${s.device ?? ""}`;
@@ -50,11 +124,15 @@ export function daysOf(start: number, end: number, tz: string): string[] {
  */
 export async function reconcileApple(db: Db, userId: number, tz: string, days: Iterable<string>): Promise<string[]> {
   const changed: string[] = [];
+  const [prefs] = await db.select({ prefer: appleSettings.prefer }).from(appleSettings).where(eq(appleSettings.userId, userId));
+  const first = appleFirst(prefs?.prefer ?? {});
   for (const day of [...new Set(days)].sort()) {
     const lo = localMidnight(day, tz);
     const hi = localMidnight(addDays(day, 1), tz);
+    // Daily values feed no score, so they never make the day dirty.
+    await fillValues(db, userId, day, lo, hi, first);
     const c = [
-      await fillDaily(db, userId, day, lo, hi),
+      await fillDaily(db, userId, day, lo, hi, first),
       await fillSleep(db, userId, day, lo, hi),
       await fillExercises(db, userId, day, lo, hi),
       await fillSamples(db, userId, day, lo, hi, "hr"),
@@ -79,7 +157,31 @@ export async function reconcileDirty(db: Db, userId: number, tz: string): Promis
   );
   if (!has[0]?.v) return [];
   const dirty = await db.select({ day: intradayDirty.day }).from(intradayDirty).where(eq(intradayDirty.userId, userId));
-  return reconcileApple(db, userId, tz, dirty.map((d) => d.day));
+  // Google's daily roll-ups mark nothing dirty: a value of Apple's they overwrote shows as a mismatch.
+  const overwritten = await rows<{ day: string }>(
+    db,
+    sql`select av.day::text as day from apple_values av join daily_values dv on dv.user_id = av.user_id and dv.day = av.day::text and dv.key = av.key
+      where av.user_id = ${userId} and dv.value <> av.value`,
+  );
+  return reconcileApple(db, userId, tz, [...dirty.map((d) => d.day), ...overwritten.map((d) => d.day)]);
+}
+
+/**
+ * Every day Apple's data could fill or has filled, reconciled: after the preferred sources change. Returns the days
+ * that changed (marked dirty for the recompute).
+ */
+export async function reconcileAll(db: Db, userId: number, tz: string): Promise<string[]> {
+  const types = [...Object.values(DAILY_FILL), ...Object.values(VALUE_FILL)];
+  const hours = await rows<{ h: number }>(
+    db,
+    sql`select distinct (start_ts / 3600)::bigint as h from apple_samples where user_id = ${userId} and type in (${sql.join(types.map((t) => sql`${t}`), sql`, `)})`,
+  );
+  const days = new Set<string>();
+  for (const { h } of hours) for (const d of daysOf(Number(h) * HOUR, Number(h) * HOUR + HOUR, tz)) days.add(d);
+  const filled = await db.select({ day: dailyMetrics.day }).from(dailyMetrics).where(and(eq(dailyMetrics.userId, userId), sql`${dailyMetrics.appleFields} is not null`));
+  for (const r of filled) days.add(r.day);
+  for (const r of await db.select({ day: appleValues.day }).from(appleValues).where(eq(appleValues.userId, userId))) days.add(r.day);
+  return reconcileApple(db, userId, tz, days);
 }
 
 // --- Daily metrics --------------------------------------------------------------------------------
@@ -95,6 +197,17 @@ function oneSource(samples: Sample[]): Sample[] {
     if (sum > bestSum) [best, bestSum] = [xs, sum];
   }
   return best;
+}
+
+/** Apple's value for each fillable daily_values key on the day, or null. Distance in km, as Google's. */
+export function appleValuesOf(samples: Sample[], lo: number, hi: number): Record<FillKey, number | null> {
+  const of = (type: string) => samples.filter((s) => s.type === type && s.startTs >= lo && s.startTs < hi);
+  const dist = oneSource(of("distance"));
+  const glucose = of("glucose");
+  return {
+    distance: dist.length ? r2(dist.reduce((a, s) => a + s.value, 0) / 1000) : null,
+    glucose: glucose.length ? r2(glucose.reduce((a, s) => a + s.value, 0) / glucose.length) : null,
+  };
 }
 
 /** Apple's value for each fillable column on the day, or null. */
@@ -114,7 +227,39 @@ export function appleDaily(samples: Sample[], lo: number, hi: number): Record<Fi
   };
 }
 
-async function fillDaily(db: Db, userId: number, day: string, lo: number, hi: number): Promise<boolean> {
+async function fillValues(db: Db, userId: number, day: string, lo: number, hi: number, first: Set<string>): Promise<void> {
+  const samples = await db
+    .select()
+    .from(appleSamples)
+    .where(and(eq(appleSamples.userId, userId), inArray(appleSamples.type, Object.values(VALUE_FILL)), gte(appleSamples.startTs, lo), lt(appleSamples.startTs, hi)));
+  const held = await db.select().from(appleValues).where(and(eq(appleValues.userId, userId), eq(appleValues.day, day)));
+  if (!samples.length && !held.length) return;
+  const apple = appleValuesOf(samples, lo, hi);
+  const current = new Map(
+    (await db.select().from(dailyValues).where(and(eq(dailyValues.userId, userId), eq(dailyValues.day, day), inArray(dailyValues.key, Object.keys(VALUE_FILL))))).map((r) => [
+      r.key,
+      r.value,
+    ]),
+  );
+  for (const key of Object.keys(VALUE_FILL) as FillKey[]) {
+    const mine = held.find((h) => h.key === key);
+    const d = decide({ current: current.get(key) ?? null, owned: mine?.value, displaced: mine?.google, apple: apple[key], preferApple: first.has(key) });
+    const at = and(eq(dailyValues.userId, userId), eq(dailyValues.day, day), eq(dailyValues.key, key));
+    if (d.write === null) await db.delete(dailyValues).where(at);
+    else if (d.write !== undefined) {
+      await db.insert(dailyValues).values({ userId, day, key, value: d.write }).onConflictDoUpdate({ target: [dailyValues.userId, dailyValues.day, dailyValues.key], set: { value: d.write } });
+    }
+    const mineAt = and(eq(appleValues.userId, userId), eq(appleValues.day, day), eq(appleValues.key, key));
+    if (d.owned === undefined) {
+      if (mine) await db.delete(appleValues).where(mineAt);
+    } else if (!mine || mine.value !== d.owned || (mine.google ?? null) !== (d.displaced ?? null)) {
+      const row = { value: d.owned, google: d.displaced ?? null };
+      await db.insert(appleValues).values({ userId, day, key, ...row }).onConflictDoUpdate({ target: [appleValues.userId, appleValues.day, appleValues.key], set: row });
+    }
+  }
+}
+
+async function fillDaily(db: Db, userId: number, day: string, lo: number, hi: number, first: Set<string>): Promise<boolean> {
   const samples = await db
     .select()
     .from(appleSamples)
@@ -128,35 +273,32 @@ async function fillDaily(db: Db, userId: number, day: string, lo: number, hi: nu
     );
   const apple = appleDaily(samples, lo, hi);
   const [row] = await db.select().from(dailyMetrics).where(and(eq(dailyMetrics.userId, userId), eq(dailyMetrics.day, day)));
-  const owned: Record<string, number> = { ...(row?.appleFields ?? {}) };
+  const owned: Record<string, number> = {};
+  const displaced: Record<string, number> = {};
   const patch: Partial<Record<FillColumn, number | null>> = {};
   for (const col of Object.keys(DAILY_FILL) as FillColumn[]) {
-    const a = apple[col];
-    const current = (row?.[col] ?? null) as number | null;
-    if (col in owned) {
-      if (current !== owned[col]) delete owned[col]; // Google overwrote it: Google's now
-      else if (a === null) {
-        patch[col] = null;
-        delete owned[col];
-      } else if (a !== current) {
-        patch[col] = a;
-        owned[col] = a;
-      }
-    } else if (current === null && a !== null) {
-      patch[col] = a;
-      owned[col] = a;
-    }
+    const d = decide({
+      current: (row?.[col] ?? null) as number | null,
+      owned: row?.appleFields?.[col],
+      displaced: row?.googleFields?.[col],
+      apple: apple[col],
+      preferApple: first.has(col),
+    });
+    if (d.write !== undefined) patch[col] = d.write;
+    if (d.owned !== undefined) owned[col] = d.owned;
+    if (d.displaced != null) displaced[col] = d.displaced;
   }
   const fields = Object.keys(owned).length ? owned : null;
-  const sameFields = JSON.stringify(sortKeys(fields)) === JSON.stringify(sortKeys(row?.appleFields ?? null));
-  if (!Object.keys(patch).length && sameFields) return false;
+  const google = Object.keys(displaced).length ? displaced : null;
+  const same = (a: Record<string, number> | null, b: Record<string, number> | null | undefined) => JSON.stringify(sortKeys(a)) === JSON.stringify(sortKeys(b ?? null));
+  if (!Object.keys(patch).length && same(fields, row?.appleFields) && same(google, row?.googleFields)) return false;
   if (row) {
     await db
       .update(dailyMetrics)
-      .set({ ...patch, appleFields: fields })
+      .set({ ...patch, appleFields: fields, googleFields: google })
       .where(and(eq(dailyMetrics.userId, userId), eq(dailyMetrics.day, day)));
   } else {
-    await db.insert(dailyMetrics).values({ userId, day, ...patch, appleFields: fields, source: "apple" });
+    await db.insert(dailyMetrics).values({ userId, day, ...patch, appleFields: fields, googleFields: google, source: "apple" });
   }
   return Object.keys(patch).length > 0;
 }
