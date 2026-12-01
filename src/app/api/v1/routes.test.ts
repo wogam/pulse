@@ -119,6 +119,7 @@ describe("/api/v1", () => {
     expect(body.user).toEqual({ userId: USER, email: DEMO_EMAIL, name: "Demo", username: "demo", image: null });
     expect(body.status).toBeTypeOf("object");
     expect(body).toHaveProperty("avatar");
+    expect(body.coach).toBeTypeOf("boolean");
     expect(h.requestSync).toHaveBeenCalledWith({ userId: USER });
   });
 
