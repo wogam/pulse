@@ -24,6 +24,13 @@ import * as chat from "./coach/chats/[id]/route";
 import * as consent from "./coach/consent/route";
 import * as preferences from "./coach/preferences/route";
 import * as avatar from "./account/avatar/route";
+import * as admin from "./admin/route";
+import * as adminAccess from "./admin/access/route";
+import * as adminInvites from "./admin/invites/route";
+import * as adminInvite from "./admin/invites/[id]/route";
+import * as adminPerson from "./admin/people/[id]/route";
+import * as adminSignOut from "./admin/people/[id]/sign-out/route";
+import * as adminCoach from "./admin/coach/route";
 
 const h = vi.hoisted(() => ({ requestSync: vi.fn(), google: false }));
 vi.mock("@/server/worker", () => ({ requestSync: h.requestSync }));
@@ -169,6 +176,57 @@ describe("/api/v1 writes", () => {
     const bad = await settingsProfile.PUT(call("PUT", "/api/v1/settings/profile", { birthDate, sex, maxHr: 50, heightCm, timeZone }));
     expect(bad.status).toBe(400);
     expect((await bad.json()).fields).toEqual({ maxHr: "Between 100 and 240" });
+  });
+
+  it("admin: 404 for a member or off Google; an admin reads the dashboard, sets access, invites, changes a person and edits coach text", async () => {
+    // A member on Google: Settings hides Admin, and every admin route is a 404.
+    h.google = true;
+    expect((await (await settings.GET(call("GET", "/api/v1/settings"))).json()).admin).toBe(false);
+    expect((await admin.GET(call("GET", "/api/v1/admin"))).status).toBe(404);
+    expect((await adminAccess.PUT(call("PUT", "/api/v1/admin/access", { signup: "open" }))).status).toBe(404);
+    expect((await admin.GET(call("GET", "/api/v1/admin", undefined, false))).status).toBe(401);
+    // An admin, but not a Google instance: still hidden.
+    await db.update(user).set({ role: "admin" }).where(eq(user.id, USER));
+    h.google = false;
+    expect((await admin.GET(call("GET", "/api/v1/admin"))).status).toBe(404);
+    h.google = true;
+    expect((await (await settings.GET(call("GET", "/api/v1/settings"))).json()).admin).toBe(true);
+
+    const [other] = await db.insert(user).values({ email: "sam@pulse.test", name: "Sam", emailVerified: true }).returning({ id: user.id });
+    const dash = await (await admin.GET(call("GET", "/api/v1/admin"))).json();
+    expect(dash.me).toEqual({ id: USER, owner: false });
+    expect(dash.accounts.map((a: { id: number }) => a.id)).toEqual([USER, other.id]);
+    expect(typeof dash.accounts[0].createdAt).toBe("number");
+    expect(dash).toMatchObject({ signup: "invite", coach: "off", invites: [] });
+
+    expect((await adminAccess.PUT(call("PUT", "/api/v1/admin/access", { signup: "closed", coach: "chosen" }))).status).toBe(200);
+    expect(await (await admin.GET(call("GET", "/api/v1/admin"))).json()).toMatchObject({ signup: "closed", coach: "chosen" });
+    expect((await adminAccess.PUT(call("PUT", "/api/v1/admin/access", { signup: "nope" }))).status).toBe(400);
+
+    const { token } = await (await adminInvites.POST(call("POST", "/api/v1/admin/invites", { label: "Alex" }))).json();
+    expect(token).toMatch(/^[\w-]{20,}$/);
+    const [inv] = (await (await admin.GET(call("GET", "/api/v1/admin"))).json()).invites;
+    expect(inv).toMatchObject({ label: "Alex", usedAt: null });
+    expect((await adminInvite.DELETE(call("DELETE", `/api/v1/admin/invites/${inv.id}`), params({ id: String(inv.id) }))).status).toBe(200);
+    expect((await (await admin.GET(call("GET", "/api/v1/admin"))).json()).invites).toEqual([]);
+
+    const who = params({ id: String(other.id) });
+    expect((await adminPerson.PUT(call("PUT", `/api/v1/admin/people/${other.id}`, { role: "admin", coachAllowed: true }), who)).status).toBe(200);
+    expect((await (await admin.GET(call("GET", "/api/v1/admin"))).json()).accounts[1]).toMatchObject({ role: "admin", coachAllowed: true });
+    expect(await (await adminSignOut.POST(call("POST", `/api/v1/admin/people/${other.id}/sign-out`), who)).json()).toEqual({ sessions: 0 });
+    const refused = await adminPerson.DELETE(call("DELETE", `/api/v1/admin/people/${other.id}`), who);
+    expect(refused.status).toBe(400);
+    expect((await refused.json()).error).toBe("Remove admin from this account first.");
+    const self = await adminSignOut.POST(call("POST", `/api/v1/admin/people/${USER}/sign-out`), params({ id: String(USER) }));
+    expect((await self.json()).error).toBe("Sign yourself out from Settings.");
+
+    const coachVm = await (await adminCoach.GET(call("GET", "/api/v1/admin/coach"))).json();
+    expect(coachVm.prose.map((p: { key: string }) => p.key)).toEqual(["instructions", "summary_instructions", "workout_glance"]);
+    expect(coachVm.tools.length).toBeGreaterThan(0);
+    expect((await adminCoach.PUT(call("PUT", "/api/v1/admin/coach", { key: "workout_glance", body: "Say one thing." }))).status).toBe(200);
+    const glance = (await (await adminCoach.GET(call("GET", "/api/v1/admin/coach"))).json()).prose[2];
+    expect(glance).toMatchObject({ current: "Say one thing.", versions: [{ body: "Say one thing.", by: "demo" }] });
+    expect((await adminCoach.PUT(call("PUT", "/api/v1/admin/coach", { key: "nope", body: "x" }))).status).toBe(400);
   });
 
   it("coach: off for the account answers access false and 403 on writes; on, a saved chat reads back for the app", async () => {
